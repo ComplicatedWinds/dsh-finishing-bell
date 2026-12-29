@@ -1,0 +1,46 @@
+{
+  "name": "dsh-finishing-bell",
+  "version": "0.1.0",
+  "description": "Play a short in-app bell when a main DeepSeek Harness session completes a turn.",
+  "author": "ComplicatedWinds",
+  "license": "GPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ComplicatedWinds/dsh-finishing-bell.git"
+  },
+  "keywords": ["dsh-plugin", "deepseek-harness", "notification", "audio"],
+  "type": "module",
+  "main": "./index.js",
+  "publishConfig": { "registry": "https://registry.npmjs.org/" },
+  "engines": { "dsh": ">=0.0.1-0 <0.5.0-0" },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js", "client.js", "cordis.patch.yml", "icon.svg", "locale/*.json",
+    "src/*.js", "tests/*.js", "LICENSE", "NOTICE", "THIRD-PARTY.txt"
+  ],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-sidebar", "@deepseek-ai/dsh-client-locale", "@deepseek-ai/dsh-client-ui-settings"]
+    }
+  },
+  "scripts": {
+    "build": "esbuild src/host.js --bundle --platform=node --target=node20 --format=esm --minify --outfile=index.js && esbuild src/client.js --bundle --target=es2022 --charset=utf8 --outfile=client.js",
+    "test": "node tests/chime.test.js",
+    "prepack": "npm test && npm run build"
+  },
+  "devDependencies": {
+    "@deepseek-ai/schemastery": "3.21.0",
+    "esbuild": "0.28.2",
+    "zod": "4.6.6"
+  }
+}
