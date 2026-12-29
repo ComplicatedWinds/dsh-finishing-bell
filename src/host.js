@@ -5,14 +5,15 @@
  */
 import Schema from '@deepseek-ai/schemastery'
 import * as z from 'zod/mini'
-import { defaults, maxVolume } from './settings.js'
+import { defaults, maxVolume, toneIds } from './settings.js'
 
 export const name = 'dsh-finishing-bell'
 export const inject = ['sessionProjections']
 
 const enabled = Schema.boolean().default(defaults.enabled)
 const volume = Schema.number().min(0).max(maxVolume).default(defaults.volume)
-export const Config = Schema.object({ enabled: enabled.volatile(), volume: volume.volatile() })
+const tone = Schema.union(toneIds).default(defaults.tone)
+export const Config = Schema.object({ enabled: enabled.volatile(), volume: volume.volatile(), tone: tone.volatile() })
 
 // A client must observe the open turn first. Restoring a closed turn is silent.
 const signal = z.nullable(z.object({ turn: z.number(), completed: z.boolean() }))
@@ -50,7 +51,7 @@ export async function apply(ctx) {
     if (settings.configure) {
       child.effect(() => settings.configure({ auto: false }, ctx.fiber))
     } else {
-      settings.register(name, Schema.object({ enabled, volume }))
+      settings.register(name, Schema.object({ enabled, volume, tone }))
     }
   })
   await ctx.sessionProjections.register(completion)

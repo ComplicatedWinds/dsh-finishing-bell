@@ -1,7 +1,7 @@
 {
   "name": "dsh-finishing-bell",
-  "version": "0.1.0",
-  "description": "Play a short in-app bell when a main DeepSeek Harness session completes a turn.",
+  "version": "0.1.1",
+  "description": "Choose an in-app chime for completed turns in main DeepSeek Harness sessions.",
   "author": "ComplicatedWinds",
   "license": "GPL-3.0-only",
   "repository": {
