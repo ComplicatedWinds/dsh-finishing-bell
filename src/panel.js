@@ -4,6 +4,15 @@
  * See NOTICE for the attribution term under GPLv3 section 7(b).
  */
 
+// Resolve on click because the plugin manager can load after the sidebar.
+export function openPreferences(ctx, id, close) {
+  const navigation = ctx.get('pluginNavigation')
+  if (!navigation?.openBundle || !ctx.slots.spec('plugins.bundle.config')) return false
+  close()
+  navigation.openBundle(id)
+  return true
+}
+
 // Keep the sidebar panel above the bell, even when its contents need to scroll.
 export function panelLayout({ left, top, bottom }, { innerWidth, innerHeight }, above) {
   const gap = 8

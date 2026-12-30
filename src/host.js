@@ -5,23 +5,30 @@
  */
 import Schema from '@deepseek-ai/schemastery'
 import * as z from 'zod/mini'
-import { defaults, maxVolume, toneIds } from './settings.js'
+import { alerts, defaults, delays, maxClipLength, maxVolume, toneIds } from './settings.js'
 
 export const name = 'dsh-finishing-bell'
 export const inject = ['sessionProjections']
 
 const enabled = Schema.boolean().default(defaults.enabled)
 const volume = Schema.number().min(0).max(maxVolume).default(defaults.volume)
-const tone = Schema.union(toneIds).default(defaults.tone)
-export const Config = Schema.object({ enabled: enabled.volatile(), volume: volume.volatile(), tone: tone.volatile() })
+// Three signed 16-bit samples make eight base64 characters, without padding.
+const clip = Schema.string().max(maxClipLength).pattern(/^pcm:(?:[A-Za-z0-9+/]{8})+$/)
+const fields = {
+  enabled, volume,
+  backgroundOnly: Schema.boolean().default(defaults.backgroundOnly),
+  approvalDelay: Schema.union(delays).default(defaults.approvalDelay),
+}
+for (const key of alerts) fields[key] = Schema.union([...toneIds, 'off', clip]).default(defaults[key])
+export const Config = Schema.object(Object.fromEntries(Object.entries(fields).map(([k, field]) => [k, field.volatile()])))
 
 // A client must observe the open turn first. Restoring a closed turn is silent.
-const signal = z.nullable(z.object({ turn: z.number(), completed: z.boolean() }))
+const signal = z.nullable(z.object({ turn: z.number(), completed: z.boolean(), error: z.optional(z.boolean()) }))
 const view = state => state.signal
 
 const completion = {
   key: 'finishingBell',
-  stateVersion: 1,
+  stateVersion: 2,
   stateSchema: z.object({ child: z.boolean(), activeGoal: z.boolean(), signal }),
   init(header) {
     return { child: header?.origin === 'subagent', activeGoal: false, signal: null }
@@ -34,6 +41,7 @@ const completion = {
       case 'turn/start':
         return { ...state, signal: { turn: data.turn, completed: false } }
       case 'turn/end':
+        if (data.reason.kind === 'error') return { ...state, signal: { turn: data.turn, completed: false, error: true } }
         return { ...state, signal: data.reason.kind === 'completed' && !state.activeGoal
           ? { turn: data.turn, completed: true } : null }
       default:
@@ -51,7 +59,7 @@ export async function apply(ctx) {
     if (settings.configure) {
       child.effect(() => settings.configure({ auto: false }, ctx.fiber))
     } else {
-      settings.register(name, Schema.object({ enabled, volume, tone }))
+      settings.register(name, Schema.object(fields))
     }
   })
   await ctx.sessionProjections.register(completion)

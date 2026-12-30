@@ -7,9 +7,10 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { apply, Config, name } from '../src/host.js'
-import { panelLayout } from '../src/panel.js'
-import { bindSettings, createPlayer, watch } from '../src/reminder.js'
-import { toneIds } from '../src/settings.js'
+import { openPreferences, panelLayout } from '../src/panel.js'
+import { bindSettings, createPlayer, watch, watchApprovals } from '../src/reminder.js'
+import { alerts, defaults, maxClipLength, restoreDefaults, sampleRate, toneIds } from '../src/settings.js'
+import { encodeClip, importClip, playClip } from '../src/clip.js'
 
 let projection
 await apply({ inject() {}, sessionProjections: { register(def) { projection = def } } })
@@ -26,6 +27,24 @@ test('the npm package, host and bundle patch register the same plugin', () => {
   const patch = read(pkg.dsh.bundle.patch)
   assert.equal(patch.match(/\bid:\s*(\S+)/)[1], name)
   assert.equal(patch.match(/\bname:\s*(\S+)/)[1], name)
+})
+
+test('More settings closes the popover before opening this bundle on supported clients', () => {
+  const calls = []
+  const ctx = {
+    get(key) { assert.equal(key, 'pluginNavigation'); return { openBundle: id => calls.push(id) } },
+    slots: { spec(key) { assert.equal(key, 'plugins.bundle.config'); return {} } },
+  }
+  assert.equal(openPreferences(ctx, name, () => calls.push('close')), true)
+  assert.deepEqual(calls, ['close', 'dsh-finishing-bell'])
+})
+
+test('the panel stays open for inline settings without the bundle service or config slot', () => {
+  const navigation = { openBundle: () => assert.fail('must not navigate') }
+  for (const service of [undefined, {}, navigation]) {
+    const ctx = { get: () => service, slots: { spec: () => undefined } }
+    assert.equal(openPreferences(ctx, name, () => assert.fail('must not close')), false)
+  }
 })
 
 test('the sidebar panel opens above the bell, clamped to the viewport after resize', () => {
@@ -54,8 +73,8 @@ test('both public projection formats expose the same completion signal', () => {
   assert.deepEqual(projection.schema.parse(projection.view(state)), signal)
 })
 
-test('aborted, interrupted, failed and child turns stay silent', () => {
-  for (const kind of ['aborted', 'interrupted', 'error', 'blocked', 'max-tokens', 'forked']) {
+test('aborted, interrupted, blocked and child turns stay silent', () => {
+  for (const kind of ['aborted', 'interrupted', 'blocked', 'max-tokens', 'forked']) {
     assert.equal(projection.view(fold([start(1), end(1, kind)])), null)
   }
   assert.equal(projection.view(fold([start(1), end(1)], { origin: 'subagent' })), null)
@@ -71,10 +90,10 @@ test('automatic goals signal only after the goal stops and the turn ends normall
 })
 
 // Exercise the public snapshot subscription independently of the sidebar component.
-function feed(legacy = false) {
+function feed(legacy = false, delay) {
   let snapshot = { phase: 'pending', ids: [], byId: {} }
   let listener, reset, rings = 0
-  const disposers = []
+  const disposers = [], keys = []
   const list = {
     getSnapshot: () => snapshot,
     subscribe(fn) { listener = fn; return () => { listener = undefined } },
@@ -84,9 +103,9 @@ function feed(legacy = false) {
     get: () => legacy ? undefined : { generation: { subscribe(fn) { reset = fn; return () => {} } } },
     on(event, fn) { assert.equal(event, 'connection/reset'); reset = fn },
     effect(fn) { disposers.push(fn()) },
-  }, () => rings++)
+  }, key => { keys.push(key); rings++ }, delay)
   return {
-    reset, dispose: () => disposers.forEach(fn => fn()),
+    keys, reset, dispose: () => disposers.forEach(fn => fn()),
     send(byId) {
       snapshot = { phase: 'ready', ids: Object.keys(byId), byId }
       listener?.()
@@ -123,6 +142,96 @@ test('neither connection API replays a completion, a different turn or a child',
   }
 })
 
+test('live errors have their own signal and never repeat on list refresh', () => {
+  const failed = fold([start(9), end(9, 'error')])
+  const signal = projection.wire.viewSchema.parse(projection.view(failed))
+  assert.deepEqual(signal, { turn: 9, completed: false, error: true })
+  assert.equal(projection.view(fold([start(9), end(9, 'error')], { origin: 'subagent' })), null)
+  const f = feed()
+  const error = { projectionValues: { finishingBell: signal } }
+  f.send({ a: error })
+  f.send({ a: row(9, false), b: row(1, false) })
+  f.send({ a: error, b: row(1, true) })
+  f.send({ a: { ...error }, b: row(1, true) })
+  assert.deepEqual(f.keys, ['tone', 'errorTone'])
+  f.dispose()
+})
+
+test('legacy approval delay ignores baseline, answered, disconnected and child requests', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const f = feed(true, () => 5)
+  const waiting = { pendingInteraction: 'approval' }
+  f.send({ a: waiting })
+  f.send({ a: { pendingInteraction: 'question' }, b: {} })
+  f.send({ a: waiting, b: { ...waiting, origin: 'subagent' } })
+  t.mock.timers.tick(4900)
+  f.send({ a: {} })
+  t.mock.timers.tick(5000)
+  assert.deepEqual(f.keys, [])
+  f.send({ a: waiting })
+  f.send({ a: { ...waiting } })
+  t.mock.timers.tick(5000)
+  f.send({ a: {} })
+  f.send({ a: waiting })
+  f.reset()
+  t.mock.timers.tick(5000)
+  assert.deepEqual(f.keys, ['approvalTone'])
+  f.dispose()
+})
+
+for (const api of ['pendingInteractions', 'sessionStatus']) {
+  test(`${api} tracks distinct approvals and cancels delayed alerts on removal and unload`, t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const keys = [], cleanup = []
+    const approval = key => ({ kind: 'approval', key })
+    let snapshot, listener, delay = 0, reset
+    function send(a, b) {
+      snapshot = new Map()
+      for (const [id, value] of Object.entries({ a, b })) {
+        if (api === 'sessionStatus') snapshot.set(id, { pendingInteraction: value })
+        else if (value) snapshot.set(id, value)
+      }
+      listener?.()
+    }
+    send(approval('existing'))
+    watchApprovals({
+      uiSession: { [api]: {
+        getSnapshot: () => snapshot,
+        subscribe(fn) { listener = fn; return () => { listener = undefined } },
+      } },
+      sessions: { list: { getSnapshot: () => ({ phase: 'ready', byId: { a: {}, b: { origin: 'subagent' } } }) } },
+      get: () => undefined, on(_, fn) { reset = fn }, effect(fn) { cleanup.push(fn()) },
+    }, key => keys.push(key), () => delay)
+    send(approval('existing'), approval('child'))
+    send({ kind: 'plan-review', key: 'one' })
+    assert.deepEqual(keys, [])
+    send(approval('one'))
+    send(approval('one'))
+    assert.deepEqual(keys, ['approvalTone'])
+    delay = 15
+    send(approval('two'))
+    t.mock.timers.tick(14000)
+    send(approval('three'))
+    t.mock.timers.tick(14999)
+    assert.equal(keys.length, 1)
+    t.mock.timers.tick(1)
+    assert.equal(keys.length, 2)
+    send(approval('four'))
+    send()
+    t.mock.timers.tick(15000)
+    send(approval('five'))
+    send({ kind: 'question', key: 'five' })
+    t.mock.timers.tick(15000)
+    send(approval('six'))
+    reset()
+    t.mock.timers.tick(15000)
+    send(approval('seven'))
+    for (const dispose of cleanup) dispose()
+    t.mock.timers.tick(15000)
+    assert.equal(keys.length, 2)
+  })
+}
+
 test('muting and zero volume need no audio device, even with a zero-volume preview', async () => {
   let dispose
   const notices = []
@@ -134,7 +243,7 @@ test('muting and zero volume need no audio device, even with a zero-volume previ
   await dispose()
 })
 
-function player(t) {
+function player(t, focused) {
   const starts = [], fades = [], peaks = [], tails = []
   const pitches = []
   const audio = {
@@ -156,9 +265,58 @@ function player(t) {
   const original = globalThis.AudioContext
   globalThis.AudioContext = function () { return audio }
   t.after(() => { if (original) globalThis.AudioContext = original; else delete globalThis.AudioContext })
-  const play = createPlayer({ effect(fn) { t.after(fn()) } }, message => assert.equal(message, ''))
+  const play = createPlayer({ effect(fn) { t.after(fn()) } }, message => assert.equal(message, ''), focused)
   return { play, audio, starts, fades, peaks, tails, pitches }
 }
+
+test('background mode respects window focus, manual previews and individual mute', async t => {
+  let focus = true
+  const { play, pitches } = player(t, () => focus)
+  const settings = { ...defaults, backgroundOnly: true, errorTone: 'off' }
+  await play(settings)
+  await play(settings, true, 'errorTone')
+  assert.deepEqual(pitches, [])
+  await play(settings, true)
+  assert.deepEqual(pitches.splice(0), [880, 2113])
+  focus = false
+  await play(settings, false, 'approvalTone')
+  assert.equal(pitches.splice(0)[0], 420)
+  await play(settings, false, 'approvalTone')
+  await play(settings, false, 'errorTone')
+  assert.deepEqual(pitches, [])
+  await play(defaults, false, 'errorTone')
+  assert.equal(pitches[0], 725)
+})
+
+test('custom audio is bounded, mixed to mono and safe at maximum volume', async () => {
+  assert.deepEqual(await importClip({ size: 4 * 1024 * 1024 + 1 }), { error: 'tooLarge' })
+  const samples = new Float32Array(4 * sampleRate)
+  const input = { length: samples.length, numberOfChannels: 2, getChannelData: () => samples }
+  assert.deepEqual(encodeClip(input), { error: 'empty' })
+  samples[100] = -0.5
+  samples[200] = 0.25
+  samples[3 * sampleRate] = 1
+  const { tone } = encodeClip(input)
+  assert.equal(tone.length, maxClipLength)
+  assert.equal(Config({ tone }).tone.get(), tone)
+  let data
+  const audio = {
+    currentTime: 2,
+    createBuffer(channels, length, rate) {
+      assert.equal(channels, 1)
+      assert.equal(rate, sampleRate)
+      data = new Float32Array(length)
+      return { duration: length / rate, getChannelData: () => data }
+    },
+    createBufferSource: () => ({ connect: node => node, start: time => assert.equal(time, 2) }),
+    createGain: () => ({ gain: {}, connect() {} }),
+  }
+  const { end, gain } = playClip(audio, 200, tone)
+  assert.equal(end, 5)
+  assert.equal(gain.value, 2)
+  assert.ok(Math.abs(data[100] * 2 + 0.88) < 0.001)
+  assert.ok(Math.abs(data[200] - 0.22) < 0.001)
+})
 
 test('each sound has its own rhythm and pitch profile, shared by alerts and previews', async t => {
   const { play, audio, pitches, peaks, starts } = player(t)
@@ -251,20 +409,40 @@ function settings(t, value = { enabled: true, volume: 100 }) {
   return { change, state, writes, publish(fields) { Object.assign(value, fields); sync() } }
 }
 
+test('restore resets custom clips, mute and policies, overriding a queued volume edit', async t => {
+  const { state, change, writes, publish } = settings(t, {
+    enabled: false, tone: 'pcm:AAAAAAAA', errorTone: 'off', approvalTone: 'wind',
+    backgroundOnly: true, approvalDelay: 15,
+  })
+  change('volume', 180)
+  restoreDefaults(state, change)
+  assert.deepEqual(state, defaults)
+  t.mock.timers.tick(200)
+  assert.equal(writes.length, Object.keys(defaults).length)
+  assert.deepEqual(Object.fromEntries(writes.map(({ key, next }) => [key, next])), defaults)
+  publish(defaults)
+  for (const write of writes) write.resolve(true)
+  await new Promise(setImmediate)
+  assert.deepEqual(state, { ...defaults, unsaved: false })
+  restoreDefaults(state, change)
+  t.mock.timers.tick(200)
+  assert.equal(writes.length, Object.keys(defaults).length)
+})
+
 test('missing settings use 100% for alerts and previews without overwriting saved preferences', async t => {
   const { state, publish, writes } = settings(t, {})
-  assert.deepEqual(state, { enabled: true, volume: 100, tone: 'classic' })
+  assert.deepEqual(state, defaults)
   const { play, audio, peaks } = player(t)
   await play(state)
   audio.currentTime = 0.5
   await play(state, true)
   assert.deepEqual(peaks, [0.28, 0.055, 0.28, 0.055])
   publish({ enabled: false, volume: 50 })
-  assert.deepEqual(state, { enabled: false, volume: 50, tone: 'classic' })
+  assert.deepEqual(state, { ...defaults, enabled: false, volume: 50 })
   publish({ volume: 0 })
-  assert.deepEqual(state, { enabled: false, volume: 0, tone: 'classic' })
+  assert.deepEqual(state, { ...defaults, enabled: false, volume: 0 })
   publish({ volume: undefined })
-  assert.deepEqual(state, { enabled: false, volume: 100, tone: 'classic' })
+  assert.deepEqual(state, { ...defaults, enabled: false })
   assert.equal(writes.length, 0)
 })
 
@@ -278,7 +456,7 @@ test('unloading cancels queued volume saves and ignores late replies from the ol
     set: key => new Promise(resolve => writes.push({ key, resolve })),
   }
   const change = bindSettings(ctx, form, fields => updates.push(fields))
-  assert.deepEqual(updates[0], { enabled: true, volume: 138, tone: 'classic' })
+  assert.deepEqual(updates[0], { ...defaults, volume: 138 })
   const saving = change('tone', 'wind')
   change('volume', 90)
   for (const dispose of disposers) dispose()
@@ -311,7 +489,7 @@ test('changing the sound cannot cancel a pending volume save or restore an older
   publish({ tone: 'wind', volume: 135 })
   writes[2].resolve(true)
   await new Promise(setImmediate)
-  assert.deepEqual(state, { tone: 'wind', volume: 135, enabled: false, unsaved: false })
+  assert.deepEqual(state, { ...defaults, tone: 'wind', volume: 135, enabled: false, unsaved: false })
   publish({ tone: 'classic' })
   assert.equal(state.tone, 'classic')
 })
@@ -376,7 +554,7 @@ test('legacy and live settings agree on the original sound, allowed sounds and 0
   })
   for (const input of [{}, { enabled: false }, { volume: 0 }, { volume: 50 }, { volume: 100 }, { volume: 200 }, ...toneIds.map(tone => ({ tone }))]) {
     const live = Config(input)
-    assert.deepEqual(legacy(input), { enabled: live.enabled.get(), volume: live.volume.get(), tone: live.tone.get() })
+    assert.deepEqual(legacy(input), Object.fromEntries(Object.entries(live).map(([key, field]) => [key, field.get()])))
     assert.equal(live.volume.get(), input.volume ?? 100)
     assert.equal(live.tone.get(), input.tone ?? 'classic')
   }
@@ -386,5 +564,17 @@ test('legacy and live settings agree on the original sound, allowed sounds and 0
   }
   assert.throws(() => Config({ tone: 'unknown' }), /tone/)
   assert.throws(() => legacy({ tone: 'unknown' }), /tone/)
-  assert.deepEqual(legacy({}), { enabled: true, volume: 100, tone: 'classic' })
+  assert.deepEqual(legacy({}), defaults)
+  assert.deepEqual(legacy({ volume: 138, tone: 'wind' }), { ...defaults, volume: 138, tone: 'wind' })
+  for (const key of alerts) {
+    for (const value of [...toneIds, 'off', 'pcm:AAAAAAAA']) {
+      assert.equal(legacy({ [key]: value })[key], value)
+      assert.equal(Config({ [key]: value })[key].get(), value)
+    }
+    for (const value of ['pcm:BAD', 'https://example.org/test.wav', 'pcm:' + 'A'.repeat(maxClipLength + 4)]) {
+      assert.throws(() => Config({ [key]: value }))
+      assert.throws(() => legacy({ [key]: value }))
+    }
+  }
+  assert.throws(() => Config({ approvalDelay: -1 }))
 })

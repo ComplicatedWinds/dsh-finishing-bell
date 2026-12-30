@@ -1,7 +1,7 @@
 {
   "name": "dsh-finishing-bell",
-  "version": "0.1.2",
-  "description": "Choose an in-app chime for completed turns in main DeepSeek Harness sessions.",
+  "version": "0.1.3",
+  "description": "Set custom in-app sounds for approvals, completed turns and errors in DeepSeek Harness.",
   "author": "ComplicatedWinds",
   "license": "GPL-3.0-only",
   "repository": {

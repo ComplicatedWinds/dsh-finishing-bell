@@ -3,13 +3,40 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * See NOTICE for the attribution term under GPLv3 section 7(b).
  */
-import { defaults } from './settings.js'
+import { clipPrefix, defaults } from './settings.js'
+import { playClip } from './clip.js'
+
+// One timer per waiting session. An answered or replaced prompt loses its timer.
+function approvalTimers(ctx, ring, delay) {
+  const timers = new Map()
+  function clear() {
+    for (const timer of timers.values()) clearTimeout(timer)
+    timers.clear()
+  }
+  ctx.effect(() => clear)
+  function changed(id, waiting) {
+    clearTimeout(timers.get(id))
+    timers.delete(id)
+    if (!waiting) return
+    const seconds = delay()
+    if (!seconds) return ring('approvalTone')
+    timers.set(id, setTimeout(() => {
+      timers.delete(id)
+      ring('approvalTone')
+    }, seconds * 1000))
+  }
+  function cancelMissing(hasRequest) {
+    for (const id of timers.keys()) if (!hasRequest(id)) changed(id, false)
+  }
+  return { changed, clear, cancelMissing }
+}
 
 // Only a live transition of the same main-session turn can ring. No history replay.
-export function watch(ctx, ring) {
+export function watch(ctx, ring, delay = () => 0) {
   const list = ctx.sessions.list
+  const approvals = approvalTimers(ctx, ring, delay)
   let previous = list.getSnapshot()
-  const reset = () => { previous = undefined }
+  const reset = () => { previous = undefined; approvals.clear() }
   const generation = ctx.get('connection')?.generation
   if (generation) ctx.effect(() => generation.subscribe(reset))
   else ctx.on('connection/reset', reset)
@@ -18,16 +45,47 @@ export function watch(ctx, ring) {
     const current = list.getSnapshot()
     const before = previous
     previous = current
-    if (!before || before.phase === 'pending') return
+    if (!before || before.phase === 'pending' || current.phase === 'pending') return approvals.clear()
+    const alerts = new Set()
+    approvals.cancelMissing(id => current.byId[id]?.pendingInteraction === 'approval')
     for (const id of current.ids) {
       const row = current.byId[id]
+      const old = before.byId[id]
+      if (!old || row === old || row.origin === 'subagent') continue
+      // Early clients exposed the effective request directly on each list row.
+      if (row.pendingInteraction === 'approval' && old.pendingInteraction !== 'approval') approvals.changed(id, true)
       const now = row.projectionValues?.finishingBell
-      if (!now?.completed || row.origin === 'subagent') continue
-      const prior = before.byId[id]?.projectionValues?.finishingBell
-      if (prior && !prior.completed && prior.turn === now.turn) {
-        ring()
-        break // One sound for all completions in this update.
-      }
+      if (!now?.completed && !now?.error) continue
+      const prior = old.projectionValues?.finishingBell
+      if (prior && !prior.completed && !prior.error && prior.turn === now.turn) alerts.add(now.error ? 'errorTone' : 'tone')
+    }
+    if (alerts.has('tone')) ring('tone')
+    if (alerts.has('errorTone')) ring('errorTone')
+  }))
+}
+
+// Observe the same actionable requests as the approval UI. Never join the answer chain.
+export function watchApprovals(ctx, ring, delay = () => 0) {
+  const stream = ctx.uiSession.pendingInteractions ?? ctx.uiSession.sessionStatus
+  const approvals = approvalTimers(ctx, ring, delay)
+  const request = row => row?.pendingInteraction ?? row
+  let previous = stream.getSnapshot()
+  const generation = ctx.get('connection')?.generation
+  if (generation) ctx.effect(() => generation.subscribe(approvals.clear))
+  else ctx.on('connection/reset', approvals.clear)
+  ctx.effect(() => stream.subscribe(() => {
+    const current = stream.getSnapshot()
+    const before = previous
+    previous = current
+    const list = ctx.sessions.list.getSnapshot()
+    if (list.phase === 'pending') return approvals.clear()
+    approvals.cancelMissing(id => current.has(id))
+    for (const [id, entry] of current) {
+      const next = request(entry)
+      const prior = request(before.get(id))
+      if (next.key === prior?.key && next.kind === prior?.kind) continue
+      const row = list.byId[id]
+      approvals.changed(id, next.kind === 'approval' && row && row.origin !== 'subagent')
     }
   }))
 }
@@ -41,11 +99,8 @@ export function bindSettings(ctx, form, update) {
   let timer
   function sync() {
     const saved = form.getSnapshot().value
-    if (saved) update({
-      enabled: pending.enabled?.value ?? saved.enabled ?? defaults.enabled,
-      volume: pending.volume?.value ?? saved.volume ?? defaults.volume,
-      tone: pending.tone?.value ?? saved.tone ?? defaults.tone,
-    })
+    if (saved) update(Object.fromEntries(Object.keys(defaults).map(key =>
+      [key, pending[key]?.value ?? saved[key] ?? defaults[key]])))
   }
   ctx.effect(() => form.subscribe(sync))
   ctx.effect(() => () => {
@@ -74,22 +129,25 @@ export function bindSettings(ctx, form, update) {
   }
 }
 
-export function createPlayer(ctx, notice) {
+export function createPlayer(ctx, notice, focused = () => document.hasFocus()) {
   let audio, last
-  let nextAlert = 0
+  const nextAlert = new Map()
   ctx.effect(() => () => audio?.close())
-  return async function play({ enabled, volume, tone }, preview = false) {
-    if (volume === 0 || (!enabled && !preview)) return
+  return async function play(settings, preview = false, key = 'tone') {
+    const { enabled, volume } = settings
+    const tone = settings[key] ?? defaults[key]
+    if (tone === 'off' || volume === 0 || (!enabled && !preview)) return
+    if (!preview && settings.backgroundOnly && focused()) return
     try {
       audio ??= new AudioContext()
       // Queue nothing while locked. A later gesture must never replay old alerts.
       if (preview && audio.state === 'suspended') await audio.resume()
       if (audio.state !== 'running') return notice('unlock')
       const now = audio.currentTime
-      if (!preview && now < nextAlert) return
+      if (!preview && now < (nextAlert.get(key) ?? 0)) return
       if (last && now < last.end) last.gain.setTargetAtTime(0, now, 0.003)
       last = strike(audio, volume, tone)
-      if (!preview) nextAlert = last.end
+      if (!preview) nextAlert.set(key, now + alertWindow)
       notice('')
     } catch {
       notice('failed')
@@ -133,6 +191,7 @@ const sounds = {
 }
 
 export function strike(audio, volume, tone = defaults.tone) {
+  if (tone.startsWith(clipPrefix)) return playClip(audio, volume, tone)
   const { attack, partials } = sounds[tone]
   const t = audio.currentTime
   // Scale both ends of the decay above 100% to preserve the original envelope.
