@@ -33,7 +33,7 @@
   }
   function bindSettings(ctx, form, update) {
     if (!form) return (key, value) => update({ [key]: value });
-    const pending = {};
+    let pending = {};
     const failed = /* @__PURE__ */ new Set();
     let timer;
     function sync() {
@@ -45,7 +45,10 @@
       });
     }
     ctx.effect(() => form.subscribe(sync));
-    ctx.effect(() => () => clearTimeout(timer));
+    ctx.effect(() => () => {
+      clearTimeout(timer);
+      pending = {};
+    });
     sync();
     return (key, value) => {
       const edit = { value };

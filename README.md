@@ -1,4 +1,11 @@
-# 完成提示音 · Finishing Bell 0.1.1
+# 完成提示音 · Finishing Bell 0.1.2
+
+[![npm 最新版本](https://img.shields.io/npm/v/dsh-finishing-bell?style=flat-square&logo=npm&logoColor=white&color=CB3837)](https://www.npmjs.com/package/dsh-finishing-bell)
+[![GitHub 星标数](https://img.shields.io/github/stars/ComplicatedWinds/dsh-finishing-bell?style=flat-square&logo=github&label=Stars&color=4264A6)](https://github.com/ComplicatedWinds/dsh-finishing-bell)
+[![最近提交](https://img.shields.io/github/last-commit/ComplicatedWinds/dsh-finishing-bell?style=flat-square&color=16816D)](https://github.com/ComplicatedWinds/dsh-finishing-bell/commits/master/)
+[![许可证 GPL-3.0-only](https://img.shields.io/npm/l/dsh-finishing-bell?style=flat-square&color=6F55A2)](LICENSE)
+
+> 本产品采用AI辅助快速形成，如不符合使用习惯，请见谅。
 
 DeepSeek Harness 的主会话正常完成一轮时，插件会在应用内播放一次所选铃声，无需系统通知。
 
@@ -13,10 +20,20 @@ DeepSeek Harness 的主会话正常完成一轮时，插件会在应用内播放
 
 打开「插件 → 添加插件」，在「包名」框中粘贴以下任一项。
 
-- **npm 包名**　`dsh-finishing-bell`（发布到 npm 后可用）
-- **GitHub 地址**　`https://github.com/ComplicatedWinds/dsh-finishing-bell.git`（代码推送到公开仓库后可用）
+- **npm 包名**　`dsh-finishing-bell`
+- **GitHub 地址**　`https://github.com/ComplicatedWinds/dsh-finishing-bell.git`
 
 点击「安装」，完成后选择「立即启用」。插件市场收录后，也可直接搜索「完成提示音」安装。
+
+## 更新时提示「无法移除」
+
+如果 DSH 提示「其他配置仍在使用这个组合包的组件」，尤其是刚更新过其他插件并收到重启提示时，可以按以下步骤恢复。
+
+1. 在「插件 → 已安装 → 完成提示音」里停用插件。若已显示「启用插件」，保持停用即可。左下角铃铛的开关只控制声音。
+2. 保存工作，完全退出 DSH 桌面端后重新打开。若关闭窗口后仍驻留托盘，请从托盘菜单退出。
+3. 保持停用，点击「更新」。更新成功后启用插件，打开铃铛点击「试听」。
+
+已保存的音量和铃声会保留。从 0.1.0 升级时默认使用原声。若重启后仍提示占用，请检查是否有其他配置重复加载 `dsh-finishing-bell`，无需删除个人设置。
 
 ## 使用
 
@@ -44,3 +61,5 @@ Copyright (C) 2026 ComplicatedWinds
 > Finishing Bell by ComplicatedWinds (ComplicatedWinds/dsh-finishing-bell)
 
 [第三方许可](THIRD-PARTY.txt) · [Schemastery 源码](https://registry.npmjs.org/@deepseek-ai/schemastery/-/schemastery-3.21.0.tgz) · [Cosmokit 源码](https://registry.npmjs.org/@deepseek-ai/cosmokit/-/cosmokit-1.11.0.tgz) · [Zod 源码](https://registry.npmjs.org/zod/-/zod-4.6.6.tgz)
+
+> 觉得值得使用，请点Star支持！

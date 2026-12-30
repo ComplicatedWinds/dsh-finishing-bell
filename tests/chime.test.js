@@ -268,6 +268,29 @@ test('missing settings use 100% for alerts and previews without overwriting save
   assert.equal(writes.length, 0)
 })
 
+test('unloading cancels queued volume saves and ignores late replies from the old instance', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const disposers = [], writes = [], updates = [], listeners = new Set()
+  const ctx = { effect(fn) { disposers.push(fn()) } }
+  const form = {
+    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+    getSnapshot: () => ({ value: { volume: 138 } }),
+    set: key => new Promise(resolve => writes.push({ key, resolve })),
+  }
+  const change = bindSettings(ctx, form, fields => updates.push(fields))
+  assert.deepEqual(updates[0], { enabled: true, volume: 138, tone: 'classic' })
+  const saving = change('tone', 'wind')
+  change('volume', 90)
+  for (const dispose of disposers) dispose()
+  assert.equal(listeners.size, 0)
+  updates.length = 0
+  t.mock.timers.tick(200)
+  assert.deepEqual(writes.map(w => w.key), ['tone'])
+  writes[0].resolve(false)
+  await saving
+  assert.deepEqual(updates, [])
+})
+
 test('changing the sound cannot cancel a pending volume save or restore an older selection', async t => {
   const { change, state, writes, publish } = settings(t, { enabled: false, volume: 50, tone: 'wood' })
   assert.equal(state.tone, 'wood')

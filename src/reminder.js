@@ -36,7 +36,7 @@ export function bindSettings(ctx, form, update) {
   if (!form) return (key, value) => update({ [key]: value })
 
   // Protect each edited field from older snapshots until its latest write settles.
-  const pending = {}
+  let pending = {}
   const failed = new Set()
   let timer
   function sync() {
@@ -48,7 +48,10 @@ export function bindSettings(ctx, form, update) {
     })
   }
   ctx.effect(() => form.subscribe(sync))
-  ctx.effect(() => () => clearTimeout(timer))
+  ctx.effect(() => () => {
+    clearTimeout(timer)
+    pending = {} // Invalidate replies from saves already in flight at unload.
+  })
   sync()
 
   return (key, value) => {
