@@ -1,15 +1,12 @@
-# 完成提示音 · Finishing Bell 0.1.4
+# 完成提示音 · Finishing Bell (0.1.4)
 
-[![npm 最新版本](https://img.shields.io/npm/v/dsh-finishing-bell?style=flat-square&logo=npm&logoColor=white&color=CB3837)](https://www.npmjs.com/package/dsh-finishing-bell)
-[![GitHub 星标数](https://img.shields.io/github/stars/ComplicatedWinds/dsh-finishing-bell?style=flat-square&logo=github&label=Stars&color=4264A6)](https://github.com/ComplicatedWinds/dsh-finishing-bell)
-[![最近提交](https://img.shields.io/github/last-commit/ComplicatedWinds/dsh-finishing-bell?style=flat-square&color=16816D)](https://github.com/ComplicatedWinds/dsh-finishing-bell/commits/master/)
-[![许可证 GPL-3.0-only](https://img.shields.io/npm/l/dsh-finishing-bell?style=flat-square&color=6F55A2)](LICENSE)
+[![npm 最新版本](https://img.shields.io/npm/v/dsh-finishing-bell?style=flat-square&logo=npm&logoColor=white&color=CB3837)](https://www.npmjs.com/package/dsh-finishing-bell) [![GitHub 星标数](https://img.shields.io/github/stars/ComplicatedWinds/dsh-finishing-bell?style=flat-square&logo=github&label=Stars&color=4264A6)](https://github.com/ComplicatedWinds/dsh-finishing-bell) [![最近提交](https://img.shields.io/github/last-commit/ComplicatedWinds/dsh-finishing-bell?style=flat-square&color=16816D)](https://github.com/ComplicatedWinds/dsh-finishing-bell/commits/master/) [![许可证 GPL-3.0-only](https://img.shields.io/npm/l/dsh-finishing-bell?style=flat-square&color=6F55A2)](LICENSE)
 
-> 本产品采用AI辅助快速形成，如不符合使用习惯，请见谅。
+> 本产品是Deepseek Harness的插件。本产品采用AI辅助快速形成，如不符合使用习惯，请见谅。
 
-DeepSeek Harness 的主会话等待审批、正常完成一轮或出错时，插件会在应用内播放对应的铃声，无需系统通知。
+本插件用于帮助部分有需要的用户，在Deepseek Harness的Agent任务达到一定状态时，发出声音提示。在DeepSeek Harness的主会话等待审批、正常完成一轮或出错时，插件会在应用内播放对应的铃声。此插件不通过系统通知。
 
-## 本地安装
+## 本地安装与打包
 
 1. 打开「插件 → 添加插件」，在「包名」框中粘贴 `.tgz` 安装包的完整路径，无需解压。
 2. 点击「安装」，完成后选择「立即启用」。
@@ -22,6 +19,22 @@ DeepSeek Harness 的主会话等待审批、正常完成一轮或出错时，插
 
 - **npm 包名**　`dsh-finishing-bell`
 - **GitHub 地址**　`https://github.com/ComplicatedWinds/dsh-finishing-bell.git`
+
+请使用一般的安装模式。
+
+- 如在命令行安装，使用（请在两个里面，选择实际使用的操作端，与实际使用的下载名称）
+```command
+dsh plugin --profile [desktop|tui|web|...] add [file path|dsh-finishing-bell@latest|"git+https://github.com/ComplicatedWinds/dsh-finishing-bell.git"]
+```
+- 命令行查看已经安装的版本，使用
+```command
+dsh plugin --profile desktop list dsh-finishing-bell
+```
+- 如果需要卸载，使用
+```command
+dsh plugin --profile desktop remove dsh-finishing-bell
+```
+- 如在桌面端操作，在桌面端窗口输入如上包名，通过界面操作即可。
 
 点击「安装」，完成后选择「立即启用」。插件市场收录后，也可直接搜索「完成提示音」安装。
 
