@@ -13,6 +13,8 @@ export const css = `
   color:var(--dsw-alias-label-secondary,var(--dsw-alias-label-primary)); }
 .fb-bell .fb-warning { position:absolute; right:0; top:0; width:13px; line-height:13px; text-align:center;
   font-weight:700; font-size:11px; border-radius:50%; background:var(--dsw-alias-label-primary); color:var(--dsw-alias-bg-module-platform); }
+.fb-bell .fb-clock { position:absolute; right:0; bottom:0; width:14px; height:14px;
+  fill:var(--dsw-alias-bg-module-platform); stroke:currentColor; stroke-width:1.5; stroke-linecap:round; }
 .fb-bell:hover, .fb-settings button:not(:disabled,.fb-switch):hover, .fb-settings select:hover {
   background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
 .fb-bell:focus-visible, .fb-settings :focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:2px; }
@@ -30,6 +32,12 @@ export const css = `
 .fb-settings strong { font-weight:600; font-size:14px; }
 .fb-settings p { font-size:12px; line-height:18px; color:var(--dsw-alias-label-secondary); margin:6px 0 10px; }
 .fb-settings .fb-volume { margin:12px 0; }
+.fb-settings .fb-quiet { display:grid; gap:8px; margin:10px 0; border-block:1px solid var(--dsw-alias-border-l3); padding:10px 0; }
+.fb-settings .fb-quiet p { margin:0; }
+.fb-settings .fb-presets { display:flex; flex-wrap:wrap; gap:4px; }
+.fb-settings .fb-presets button { padding-inline:5px; min-width:44px; }
+.fb-settings input[type=number] { font:inherit; color:inherit; background:transparent; box-sizing:border-box;
+  border:1px solid var(--dsw-alias-border-l3); border-radius:var(--dsw-radius-md); width:6em; min-height:30px; cursor:text; padding:3px 6px; }
 .fb-settings .fb-sound { padding:5px 0; }
 .fb-settings .fb-name { flex:1 0 5em; overflow-wrap:anywhere; }
 .fb-settings select { min-width:0; max-width:100%; padding-inline:6px; }
@@ -55,13 +63,13 @@ export const css = `
   .fb-settings .fb-sound button { padding-inline:5px; }
 }
 @container (min-width: 208px) {
-  .fb-settings .fb-quick .fb-name { flex:0 0 6em; }
+  .fb-settings .fb-quick .fb-name { flex:0 0 7em; }
   .fb-settings .fb-quick select { flex:1 1 0; }
 }
 .fb-settings .fb-quick button { min-width:32px; }
 @media (pointer:coarse) {
   .fb-settings .fb-quick button { min-width:44px; }
-  .fb-settings :is(button:not(.fb-switch),select,.fb-check) { min-height:44px; }
+  .fb-settings :is(button:not(.fb-switch),select,.fb-check,input[type=number]) { min-height:44px; }
   .fb-settings .fb-switch { position:relative; }
   .fb-settings .fb-switch::after { content:''; position:absolute; inset:-12px -4px; }
 }

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * See NOTICE for the attribution term under GPLv3 section 7(b).
  */
-import { clipPrefix, defaults } from './settings.js'
+import { clipPrefix, defaults, isMuted, isQuiet } from './settings.js'
 import { playClip } from './clip.js'
 
 // One timer per waiting session. An answered or replaced prompt loses its timer.
@@ -19,6 +19,7 @@ function approvalTimers(ctx, ring, delay) {
     timers.delete(id)
     if (!waiting) return
     const seconds = delay()
+    if (seconds === null) return // A request received during quiet time stays silent.
     if (!seconds) return ring('approvalTone')
     timers.set(id, setTimeout(() => {
       timers.delete(id)
@@ -32,7 +33,7 @@ function approvalTimers(ctx, ring, delay) {
 }
 
 // Only a live transition of the same main-session turn can ring. No history replay.
-export function watch(ctx, ring, delay = () => 0) {
+export function watch(ctx, ring, delay = () => 0, minSeconds = () => 0) {
   const list = ctx.sessions.list
   const approvals = approvalTimers(ctx, ring, delay)
   let previous = list.getSnapshot()
@@ -57,7 +58,11 @@ export function watch(ctx, ring, delay = () => 0) {
       const now = row.projectionValues?.finishingBell
       if (!now?.completed && !now?.error) continue
       const prior = old.projectionValues?.finishingBell
-      if (prior && !prior.completed && !prior.error && prior.turn === now.turn) alerts.add(now.error ? 'errorTone' : 'tone')
+      if (!prior || prior.completed || prior.error || prior.turn !== now.turn) continue
+      // Use host event times, including turns already running when the window opened.
+      const elapsed = now.time - prior.time
+      if (now.completed && elapsed >= 0 && elapsed < minSeconds() * 1000) continue
+      alerts.add(now.error ? 'errorTone' : 'tone')
     }
     if (alerts.has('tone')) ring('tone')
     if (alerts.has('errorTone')) ring('errorTone')
@@ -136,7 +141,8 @@ export function createPlayer(ctx, notice, focused = () => document.hasFocus()) {
   return async function play(settings, preview = false, key = 'tone') {
     const { enabled, volume } = settings
     const tone = settings[key] ?? defaults[key]
-    if (tone === 'off' || volume === 0 || (!enabled && !preview)) return
+    if (tone === 'off' || volume === 0) return
+    if (!preview && (!enabled || isMuted(settings, key) || isQuiet(settings, key))) return
     if (!preview && settings.backgroundOnly && focused()) return
     try {
       audio ??= new AudioContext()

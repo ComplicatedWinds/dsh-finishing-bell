@@ -5,7 +5,7 @@
  */
 import Schema from '@deepseek-ai/schemastery'
 import * as z from 'zod/mini'
-import { alerts, defaults, delays, maxClipLength, maxVolume, toneIds } from './settings.js'
+import { alerts, defaults, delays, maxClipLength, maxVolume, scopes, thresholds, toneIds } from './settings.js'
 
 export const name = 'dsh-finishing-bell'
 export const inject = ['sessionProjections']
@@ -18,32 +18,40 @@ const fields = {
   enabled, volume,
   backgroundOnly: Schema.boolean().default(defaults.backgroundOnly),
   approvalDelay: Schema.union(delays).default(defaults.approvalDelay),
+  minSeconds: Schema.union(thresholds).default(defaults.minSeconds),
+  quietScope: Schema.union(scopes).default(defaults.quietScope),
+  quietUntil: Schema.number().min(0).max(8640000000000000).default(defaults.quietUntil),
 }
-for (const key of alerts) fields[key] = Schema.union([...toneIds, 'off', clip]).default(defaults[key])
+for (const key of alerts) {
+  fields[key] = Schema.union([...toneIds, 'off', clip]).default(defaults[key])
+  fields[key + 'Muted'] = Schema.boolean().default(defaults[key + 'Muted'])
+}
 export const Config = Schema.object(Object.fromEntries(Object.entries(fields).map(([k, field]) => [k, field.volatile()])))
 
 // A client must observe the open turn first. Restoring a closed turn is silent.
-const signal = z.nullable(z.object({ turn: z.number(), completed: z.boolean(), error: z.optional(z.boolean()) }))
+const signal = z.nullable(z.object({
+  turn: z.number(), completed: z.boolean(), error: z.optional(z.boolean()), time: z.optional(z.number()),
+}))
 const view = state => state.signal
 
 const completion = {
   key: 'finishingBell',
-  stateVersion: 2,
+  stateVersion: 3,
   stateSchema: z.object({ child: z.boolean(), activeGoal: z.boolean(), signal }),
   init(header) {
     return { child: header?.origin === 'subagent', activeGoal: false, signal: null }
   },
-  apply(state, { type, data }) {
+  apply(state, { type, data, time }) {
     if (state.child) return state
     switch (type) {
       case 'goal/change':
         return { ...state, activeGoal: data.goal?.phase === 'active' }
       case 'turn/start':
-        return { ...state, signal: { turn: data.turn, completed: false } }
+        return { ...state, signal: { turn: data.turn, completed: false, time } }
       case 'turn/end':
         if (data.reason.kind === 'error') return { ...state, signal: { turn: data.turn, completed: false, error: true } }
         return { ...state, signal: data.reason.kind === 'completed' && !state.activeGoal
-          ? { turn: data.turn, completed: true } : null }
+          ? { turn: data.turn, completed: true, time } : null }
       default:
         return state
     }

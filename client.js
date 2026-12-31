@@ -7,8 +7,16 @@
     approvalTone: "drop",
     errorTone: "wood",
     backgroundOnly: false,
-    approvalDelay: 0
+    approvalDelay: 0,
+    toneMuted: false,
+    approvalToneMuted: false,
+    errorToneMuted: false,
+    minSeconds: 0,
+    quietUntil: 0,
+    quietScope: "all"
   };
+  var thresholds = [0, 5, 10, 15, 30, 60, 120, 300];
+  var scopes = ["all", "exceptErrors", "completionOnly"];
   var delays = [0, 5, 15];
   var maxVolume = 200;
   var toneIds = ["classic", "wood", "drop", "wind"];
@@ -18,6 +26,39 @@
   var maxFileMB = 4;
   var clipPrefix = "pcm:";
   var maxClipLength = clipPrefix.length + sampleRate * clipSeconds * 8 / 3;
+  function isMuted(settings, key) {
+    return settings[key] === "off" || !!settings[key + "Muted"];
+  }
+  function toggleSound(settings, key, change) {
+    if (settings[key] === "off") return change(key, defaults[key]);
+    change(key + "Muted", !settings[key + "Muted"]);
+  }
+  function isQuiet(settings, key, now = Date.now()) {
+    if ((settings.quietUntil ?? 0) <= now) return false;
+    if (settings.quietScope === "completionOnly") return key === "tone";
+    if (settings.quietScope === "exceptErrors") return key !== "errorTone";
+    return true;
+  }
+  function watchDeadline(subscribe, snapshot, refresh) {
+    let timer, deadline;
+    function check() {
+      const remaining = deadline - Date.now();
+      if (remaining > 0) timer = setTimeout(check, Math.min(remaining, 864e5));
+      else refresh();
+    }
+    function schedule() {
+      if (deadline === snapshot().quietUntil) return;
+      clearTimeout(timer);
+      deadline = snapshot().quietUntil;
+      if (deadline > Date.now()) check();
+    }
+    schedule();
+    const stop = subscribe(schedule);
+    return () => {
+      stop();
+      clearTimeout(timer);
+    };
+  }
   function restoreDefaults(state, change) {
     for (const [key, value] of Object.entries(defaults)) {
       if (state[key] !== value) change(key, value);
@@ -86,6 +127,7 @@
       timers.delete(id2);
       if (!waiting) return;
       const seconds = delay();
+      if (seconds === null) return;
       if (!seconds) return ring("approvalTone");
       timers.set(id2, setTimeout(() => {
         timers.delete(id2);
@@ -97,7 +139,7 @@
     }
     return { changed, clear, cancelMissing };
   }
-  function watch(ctx, ring, delay = () => 0) {
+  function watch(ctx, ring, delay = () => 0, minSeconds = () => 0) {
     const list = ctx.sessions.list;
     const approvals = approvalTimers(ctx, ring, delay);
     let previous = list.getSnapshot();
@@ -123,7 +165,10 @@
         const now = row.projectionValues?.finishingBell;
         if (!now?.completed && !now?.error) continue;
         const prior = old.projectionValues?.finishingBell;
-        if (prior && !prior.completed && !prior.error && prior.turn === now.turn) alerts2.add(now.error ? "errorTone" : "tone");
+        if (!prior || prior.completed || prior.error || prior.turn !== now.turn) continue;
+        const elapsed = now.time - prior.time;
+        if (now.completed && elapsed >= 0 && elapsed < minSeconds() * 1e3) continue;
+        alerts2.add(now.error ? "errorTone" : "tone");
       }
       if (alerts2.has("tone")) ring("tone");
       if (alerts2.has("errorTone")) ring("errorTone");
@@ -194,7 +239,8 @@
     return async function play(settings, preview = false, key = "tone") {
       const { enabled, volume } = settings;
       const tone = settings[key] ?? defaults[key];
-      if (tone === "off" || volume === 0 || !enabled && !preview) return;
+      if (tone === "off" || volume === 0) return;
+      if (!preview && (!enabled || isMuted(settings, key) || isQuiet(settings, key))) return;
       if (!preview && settings.backgroundOnly && focused()) return;
       try {
         audio ??= new AudioContext();
@@ -314,6 +360,8 @@
   color:var(--dsw-alias-label-secondary,var(--dsw-alias-label-primary)); }
 .fb-bell .fb-warning { position:absolute; right:0; top:0; width:13px; line-height:13px; text-align:center;
   font-weight:700; font-size:11px; border-radius:50%; background:var(--dsw-alias-label-primary); color:var(--dsw-alias-bg-module-platform); }
+.fb-bell .fb-clock { position:absolute; right:0; bottom:0; width:14px; height:14px;
+  fill:var(--dsw-alias-bg-module-platform); stroke:currentColor; stroke-width:1.5; stroke-linecap:round; }
 .fb-bell:hover, .fb-settings button:not(:disabled,.fb-switch):hover, .fb-settings select:hover {
   background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
 .fb-bell:focus-visible, .fb-settings :focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:2px; }
@@ -331,6 +379,12 @@
 .fb-settings strong { font-weight:600; font-size:14px; }
 .fb-settings p { font-size:12px; line-height:18px; color:var(--dsw-alias-label-secondary); margin:6px 0 10px; }
 .fb-settings .fb-volume { margin:12px 0; }
+.fb-settings .fb-quiet { display:grid; gap:8px; margin:10px 0; border-block:1px solid var(--dsw-alias-border-l3); padding:10px 0; }
+.fb-settings .fb-quiet p { margin:0; }
+.fb-settings .fb-presets { display:flex; flex-wrap:wrap; gap:4px; }
+.fb-settings .fb-presets button { padding-inline:5px; min-width:44px; }
+.fb-settings input[type=number] { font:inherit; color:inherit; background:transparent; box-sizing:border-box;
+  border:1px solid var(--dsw-alias-border-l3); border-radius:var(--dsw-radius-md); width:6em; min-height:30px; cursor:text; padding:3px 6px; }
 .fb-settings .fb-sound { padding:5px 0; }
 .fb-settings .fb-name { flex:1 0 5em; overflow-wrap:anywhere; }
 .fb-settings select { min-width:0; max-width:100%; padding-inline:6px; }
@@ -356,13 +410,13 @@
   .fb-settings .fb-sound button { padding-inline:5px; }
 }
 @container (min-width: 208px) {
-  .fb-settings .fb-quick .fb-name { flex:0 0 6em; }
+  .fb-settings .fb-quick .fb-name { flex:0 0 7em; }
   .fb-settings .fb-quick select { flex:1 1 0; }
 }
 .fb-settings .fb-quick button { min-width:32px; }
 @media (pointer:coarse) {
   .fb-settings .fb-quick button { min-width:44px; }
-  .fb-settings :is(button:not(.fb-switch),select,.fb-check) { min-height:44px; }
+  .fb-settings :is(button:not(.fb-switch),select,.fb-check,input[type=number]) { min-height:44px; }
   .fb-settings .fb-switch { position:relative; }
   .fb-settings .fb-switch::after { content:''; position:absolute; inset:-12px -4px; }
 }
@@ -378,6 +432,23 @@
       tone: "完成",
       approvalTone: "等待审批",
       errorTone: "出错",
+      quiet: "快捷勿扰",
+      until: "勿扰至",
+      resume: "结束勿扰",
+      minutes: " 分钟",
+      hour: "1 小时",
+      quietScope: "勿扰范围",
+      all: "全部提醒",
+      exceptErrors: "保留出错提醒",
+      completionOnly: "只暂停完成提醒",
+      customTime: "自定义时长（1–1440 分钟）",
+      startQuiet: "开始勿扰",
+      minSeconds: "完成提醒最短用时",
+      always: "不限",
+      sec: " 秒",
+      minHint: "按本轮从开始到结束的时间计算。等待审批和出错提醒不受影响。",
+      soundHint: "取消勾选仅暂停该类提醒，保留铃声，仍可试听。",
+      legacyMute: "旧版静音项需先勾选恢复默认铃声，再更换或导入。",
       classic: "原声",
       wood: "木敲",
       drop: "水滴",
@@ -401,7 +472,7 @@
       confirm: "确认切换",
       cancel: "取消",
       reset: "恢复默认设置",
-      resetHint: "将移除所有自定义片段，开启提示音，并恢复默认音量、铃声和提醒方式。",
+      resetHint: "将结束勿扰、移除所有自定义片段、开启全部提醒，并恢复默认音量、铃声和提醒方式。",
       resetConfirm: "确认恢复",
       formats: `支持客户端可解码的 MP3、WAV、OGG 等音频，最大 ${maxFileMB} MB。前 ${clipSeconds} 秒将存入 DSH 配置。切换铃声会移除该项的自定义片段。`,
       tooLarge: `文件超过 ${maxFileMB} MB，请先剪短。`,
@@ -420,6 +491,23 @@
       tone: "Completed",
       approvalTone: "Approval",
       errorTone: "Error",
+      quiet: "Do not disturb",
+      until: "Quiet until",
+      resume: "End quiet time",
+      minutes: " min",
+      hour: "1 hour",
+      quietScope: "During quiet time",
+      all: "Mute all alerts",
+      exceptErrors: "Allow errors",
+      completionOnly: "Mute completions only",
+      customTime: "Custom duration (1–1440 min)",
+      startQuiet: "Start quiet time",
+      minSeconds: "Minimum turn duration",
+      always: "Any duration",
+      sec: " s",
+      minHint: "Only completed turns are filtered by elapsed time. Approvals and errors are unaffected.",
+      soundHint: "Uncheck an alert to mute it. Its sound stays available for preview.",
+      legacyMute: "Check a previously muted alert to restore its default sound before choosing or importing another.",
       classic: "Original",
       wood: "Wood block",
       drop: "Water drop",
@@ -443,7 +531,7 @@
       confirm: "Switch sound",
       cancel: "Cancel",
       reset: "Restore defaults",
-      resetHint: "This removes all custom clips, enables sounds and resets volume, tones and alert preferences.",
+      resetHint: "This ends quiet time, removes all custom clips, enables all alerts and resets volume, tones and preferences.",
       resetConfirm: "Restore",
       formats: `Choose a supported audio file such as MP3, WAV or OGG up to ${maxFileMB} MB. The first ${clipSeconds} seconds are saved in the DSH configuration. Changing a sound removes its custom clip.`,
       tooLarge: `Trim the file to ${maxFileMB} MB or less.`,
@@ -478,9 +566,10 @@
         const change = bindSettings(ctx, form, update);
         const play = createPlayer(ctx, (audioNotice) => update({ audioNotice }));
         const ring = (key) => play(state, false, key);
-        const delay = () => state.approvalDelay;
-        watch(ctx, ring, delay);
+        const delay = () => !state.enabled || !state.volume || isMuted(state, "approvalTone") || isQuiet(state, "approvalTone") ? null : state.approvalDelay;
+        watch(ctx, ring, delay, () => state.minSeconds);
         ctx.inject(["uiSession"], (scope) => watchApprovals(scope, ring, delay));
+        ctx.effect(() => watchDeadline(subscribe, snapshot, () => update({})));
         ctx.effect(() => () => {
           state = { ...state, imports: {} };
         });
@@ -494,7 +583,7 @@
           importStatus(key, result.error);
           if (result.tone) change(key, result.tone);
         }
-        function Sound({ t, field, detailed, value, status, volume }) {
+        function Sound({ t, field, detailed, value, status, volume, muted }) {
           const file = React.useRef(null);
           const [pending, setPending] = React.useState(null);
           React.useEffect(() => setPending(null), [value]);
@@ -512,17 +601,28 @@
             h(
               "div",
               { className: detailed ? "fb-row" : "fb-row fb-quick" },
-              h("span", { className: "fb-name" }, t(field)),
+              h(
+                "label",
+                { className: "fb-name fb-check" },
+                h("input", {
+                  type: "checkbox",
+                  checked: !muted,
+                  disabled: busy,
+                  onChange: () => toggleSound(state, field, change)
+                }),
+                t(field)
+              ),
               h(
                 "select",
                 {
                   "aria-label": t(field),
                   value: custom ? "custom" : value,
-                  disabled: busy,
+                  disabled: busy || value === "off",
                   onChange: (e) => custom ? setPending(e.target.value) : select(e.target.value)
                 },
                 custom && h("option", { value: "custom" }, t("custom")),
-                [...toneIds, "off"].map((key) => h("option", { key, value: key }, t(key)))
+                value === "off" && h("option", { value: "off", disabled: true }, t("off")),
+                toneIds.map((key) => h("option", { key, value: key }, t(key)))
               ),
               h(
                 "button",
@@ -543,7 +643,7 @@
               detailed && h("button", {
                 type: "button",
                 "aria-label": `${t(action)} · ${t(field)}`,
-                disabled: busy,
+                disabled: busy || value === "off",
                 onClick: () => {
                   setPending(null);
                   file.current.click();
@@ -569,6 +669,59 @@
               h("button", { type: "button", onClick: () => select(pending) }, t("confirm"))
             ),
             detailed && status && !busy && h("p", { role: "alert" }, t(status))
+          );
+        }
+        function quietLabel(t, s) {
+          const end = new Date(s.quietUntil);
+          const today = end.toDateString() === (/* @__PURE__ */ new Date()).toDateString();
+          const time = end.toLocaleString(void 0, {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+            ...!today && { month: "numeric", day: "numeric" }
+          });
+          return `${t("until")} ${time} · ${t(s.quietScope)}`;
+        }
+        function Quiet({ t, s, detailed }) {
+          const [duration, setDuration] = React.useState("25");
+          const minutes = Number(duration);
+          const active = s.quietUntil > Date.now();
+          const pause = (n) => change("quietUntil", Date.now() + n * 6e4);
+          return h(
+            "div",
+            { className: "fb-quiet" },
+            h(
+              "div",
+              { className: "fb-row" },
+              h("span", { role: "status" }, active ? quietLabel(t, s) : t("quiet")),
+              active ? h("button", { type: "button", onClick: () => change("quietUntil", 0) }, t("resume")) : h("div", { className: "fb-presets" }, [15, 30, 60].map((n) => h("button", { key: n, type: "button", onClick: () => pause(n) }, n === 60 ? t("hour") : n + t("minutes"))))
+            ),
+            !detailed && !active && s.quietScope !== "all" && h("p", null, t(s.quietScope)),
+            detailed && h(
+              "label",
+              { className: "fb-row" },
+              t("quietScope"),
+              h(
+                "select",
+                { value: s.quietScope, onChange: (e) => change("quietScope", e.target.value) },
+                scopes.map((key) => h("option", { key, value: key }, t(key)))
+              )
+            ),
+            detailed && !active && h(
+              "div",
+              { className: "fb-row" },
+              h(
+                "label",
+                { className: "fb-row" },
+                t("customTime"),
+                h("input", { type: "number", min: 1, max: 1440, value: duration, onChange: (e) => setDuration(e.target.value) })
+              ),
+              h("button", {
+                type: "button",
+                disabled: !Number.isInteger(minutes) || minutes < 1 || minutes > 1440,
+                onClick: () => pause(minutes)
+              }, t("startQuiet"))
+            )
           );
         }
         function Reset({ t, busy }) {
@@ -614,6 +767,7 @@
               })
             ),
             !compact && form && h("p", null, t("hint")),
+            h(Quiet, { t, s, detailed }),
             h(
               "div",
               { className: "fb-row fb-volume" },
@@ -629,7 +783,18 @@
               }),
               h("output", { htmlFor: sliderId }, `${s.volume}%`)
             ),
-            alerts.map((field) => h(Sound, { key: field, field, t, detailed, value: s[field], status: s.imports[field], volume: s.volume })),
+            detailed && h("p", null, t("soundHint")),
+            alerts.map((field) => h(Sound, {
+              key: field,
+              field,
+              t,
+              detailed,
+              value: s[field],
+              muted: isMuted(s, field),
+              status: s.imports[field],
+              volume: s.volume
+            })),
+            alerts.some((key) => s[key] === "off") && h("p", null, t("legacyMute")),
             (s.volume === 0 || s.audioNotice) && h("p", { role: "status" }, t(s.volume === 0 ? "silent" : s.audioNotice)),
             (!form || s.unsaved) && h("p", { role: "status" }, t(form ? "unsaved" : "temporary")),
             compact && h(
@@ -647,6 +812,17 @@
               React.Fragment,
               null,
               h("p", null, t("formats")),
+              h(
+                "label",
+                { className: "fb-row fb-delay" },
+                t("minSeconds"),
+                h(
+                  "select",
+                  { value: s.minSeconds, onChange: (e) => change("minSeconds", Number(e.target.value)) },
+                  thresholds.map((n) => h("option", { key: n, value: n }, !n ? t("always") : n < 60 ? n + t("sec") : n / 60 + t("minutes")))
+                )
+              ),
+              h("p", null, t("minHint")),
               h(
                 "label",
                 { className: "fb-row fb-delay" },
@@ -672,9 +848,10 @@
           const trigger = React.useRef(null);
           const panel = React.useRef(null);
           const panelId = React.useId();
-          const muted = !s.enabled || !s.volume || alerts.every((key) => s[key] === "off");
+          const muted = !s.enabled || !s.volume || alerts.every((key) => isMuted(s, key));
+          const quiet = s.quietUntil > Date.now();
           const warning = !muted && s.audioNotice;
-          const label = t(muted ? "muted" : "title") + (warning ? ` · ${t(warning)}` : "");
+          const label = [t(muted ? "muted" : "title"), quiet && quietLabel(t, s), warning && t(warning)].filter(Boolean).join(" · ");
           React.useLayoutEffect(() => attachPanel(trigger.current, panel.current, above), [above]);
           return h(
             React.Fragment,
@@ -707,7 +884,12 @@
                 h("path", { d: "M12 3v1m-6 6a6 6 0 0 1 12 0c0 5 2.5 5.5 2.5 7.5h-17C3.5 15.5 6 15 6 10ZM10 20a2.4 2.4 0 0 0 4 0" }),
                 muted && h("path", { d: "M3 3l18 18" })
               ),
-              warning && h("span", { className: "fb-warning", "aria-hidden": true }, "!")
+              warning ? h("span", { className: "fb-warning", "aria-hidden": true }, "!") : quiet && h(
+                "svg",
+                { className: "fb-clock", "aria-hidden": true, viewBox: "0 0 14 14" },
+                h("circle", { cx: 7, cy: 7, r: 6 }),
+                h("path", { d: "M7 3v4l3 2" })
+              )
             ),
             h("div", {
               ref: panel,

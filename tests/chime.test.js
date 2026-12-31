@@ -9,7 +9,8 @@ import test from 'node:test'
 import { apply, Config, name } from '../src/host.js'
 import { openPreferences, panelLayout } from '../src/panel.js'
 import { bindSettings, createPlayer, watch, watchApprovals } from '../src/reminder.js'
-import { alerts, defaults, maxClipLength, restoreDefaults, sampleRate, toneIds } from '../src/settings.js'
+import { alerts, defaults, isMuted, isQuiet, maxClipLength, restoreDefaults, sampleRate,
+  scopes, thresholds, toggleSound, toneIds, watchDeadline } from '../src/settings.js'
 import { encodeClip, importClip, playClip } from '../src/clip.js'
 
 let projection
@@ -63,13 +64,13 @@ test('the old settings header opens below the bell with room on the right', () =
 })
 
 test('both public projection formats expose the same completion signal', () => {
-  const open = fold([start(1)])
+  const open = fold([{ ...start(1), time: 1000 }])
   assert.equal(projection.apply(open, event('tool/result', {})), open)
-  assert.deepEqual(projection.view(open), { turn: 1, completed: false })
-  const state = projection.apply(open, end(1))
+  assert.deepEqual(projection.view(open), { turn: 1, completed: false, time: 1000 })
+  const state = projection.apply(open, { ...end(1), time: 6000 })
   const parsed = projection.stateSchema.parse(state)
   const signal = projection.wire.viewSchema.parse(projection.wire.view(parsed))
-  assert.deepEqual(signal, { turn: 1, completed: true })
+  assert.deepEqual(signal, { turn: 1, completed: true, time: 6000 })
   assert.deepEqual(projection.schema.parse(projection.view(state)), signal)
 })
 
@@ -90,7 +91,7 @@ test('automatic goals signal only after the goal stops and the turn ends normall
 })
 
 // Exercise the public snapshot subscription independently of the sidebar component.
-function feed(legacy = false, delay) {
+function feed(legacy = false, delay, minSeconds) {
   let snapshot = { phase: 'pending', ids: [], byId: {} }
   let listener, reset, rings = 0
   const disposers = [], keys = []
@@ -103,7 +104,7 @@ function feed(legacy = false, delay) {
     get: () => legacy ? undefined : { generation: { subscribe(fn) { reset = fn; return () => {} } } },
     on(event, fn) { assert.equal(event, 'connection/reset'); reset = fn },
     effect(fn) { disposers.push(fn()) },
-  }, key => { keys.push(key); rings++ }, delay)
+  }, key => { keys.push(key); rings++ }, delay, minSeconds)
   return {
     keys, reset, dispose: () => disposers.forEach(fn => fn()),
     send(byId) {
@@ -114,6 +115,37 @@ function feed(legacy = false, delay) {
   }
 }
 const row = (turn, completed, origin) => ({ origin, projectionValues: { [projection.key]: { turn, completed } } })
+
+test('host timestamps filter short completions per turn before coalescing, never errors', () => {
+  const projected = (...events) => ({ projectionValues: { finishingBell: projection.view(fold(events)) } })
+  const open = { ...start(1), time: 1000 }
+  const done = ms => projected(open, { ...end(1), time: 1000 + ms })
+  for (const seconds of thresholds) {
+    const f = feed(false, undefined, () => seconds)
+    const running = projected(open)
+    const short = done(Math.max(0, seconds * 1000 - 1))
+    f.send({ a: running })
+    assert.equal(f.send({ a: short }), seconds ? 0 : 1)
+    f.send({ a: running, b: running, c: running })
+    f.send({ a: short, b: done(seconds * 1000), c: projected(open, { ...end(1, 'error'), time: 1001 }) })
+    assert.deepEqual(f.keys.slice(-2), ['tone', 'errorTone'])
+    f.dispose()
+  }
+  const f = feed(true, undefined, () => 30)
+  f.send({ a: row(1, false) })
+  assert.equal(f.send({ a: row(1, true) }), 1) // Older snapshots lack event times.
+  f.dispose()
+})
+
+test('an approval received in quiet time cannot ring later via its delay', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const f = feed(true, () => null)
+  f.send({ a: {} })
+  f.send({ a: { pendingInteraction: 'approval' } })
+  t.mock.timers.tick(20000)
+  assert.deepEqual(f.keys, [])
+  f.dispose()
+})
 
 test('history, switching sessions and duplicate snapshots do not ring, live background turns do', () => {
   const f = feed()
@@ -269,6 +301,64 @@ function player(t, focused) {
   return { play, audio, starts, fades, peaks, tails, pitches }
 }
 
+test('independent mute keeps selected clips and honours legacy off until re-enabled', () => {
+  for (const key of alerts) {
+    const state = { ...defaults, [key]: 'pcm:AAAAAAAA' }
+    const change = (k, value) => { state[k] = value }
+    toggleSound(state, key, change)
+    assert.deepEqual(alerts.filter(k => isMuted(state, k)), [key])
+    toggleSound(state, key, change)
+    assert.deepEqual(state, { ...defaults, [key]: 'pcm:AAAAAAAA' })
+    state[key] = 'off'
+    assert.ok(isMuted(state, key))
+    toggleSound(state, key, change)
+    assert.deepEqual(state, defaults)
+  }
+})
+
+test('quiet scopes honour the exact deadline and preserve permanent mute and preview', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 })
+  const { play, pitches } = player(t)
+  const s = { ...defaults, quietUntil: 2000, approvalToneMuted: true }
+  for (const [quietScope, silent] of [['all', alerts], ['exceptErrors', ['tone', 'approvalTone']], ['completionOnly', ['tone']]]) {
+    assert.deepEqual(alerts.filter(k => isQuiet({ ...s, quietScope }, k)), silent)
+  }
+  for (const key of alerts) await play(s, false, key)
+  assert.deepEqual(pitches, [])
+  await play(s, true, 'approvalTone')
+  assert.equal(pitches.splice(0)[0], 420)
+  t.mock.timers.tick(999)
+  await play(s)
+  assert.deepEqual(pitches, [])
+  t.mock.timers.tick(1)
+  await play(s, false, 'approvalTone')
+  await play(s)
+  assert.deepEqual(pitches, [880, 2113])
+})
+
+test('quiet timer resumes after reload, follows extensions and stops on cancellation or unload', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 })
+  let listener, refreshes = 0
+  const state = { quietUntil: 2000 }
+  const stop = watchDeadline(fn => { listener = fn; return () => { listener = undefined } }, () => state, () => refreshes++)
+  t.mock.timers.tick(500)
+  state.quietUntil = 3000
+  listener()
+  t.mock.timers.tick(1499)
+  assert.equal(refreshes, 0)
+  t.mock.timers.tick(1)
+  assert.equal(refreshes, 1)
+  assert.equal(state.quietUntil, 3000)
+  for (const until of [4000, 0]) { state.quietUntil = until; listener() }
+  t.mock.timers.tick(1000)
+  state.quietUntil = 5000
+  listener()
+  stop()
+  assert.equal(listener, undefined)
+  t.mock.timers.tick(2000)
+  assert.equal(refreshes, 1)
+})
+
 test('background mode respects window focus, manual previews and individual mute', async t => {
   let focus = true
   const { play, pitches } = player(t, () => focus)
@@ -413,6 +503,8 @@ test('restore resets custom clips, mute and policies, overriding a queued volume
   const { state, change, writes, publish } = settings(t, {
     enabled: false, tone: 'pcm:AAAAAAAA', errorTone: 'off', approvalTone: 'wind',
     backgroundOnly: true, approvalDelay: 15,
+    toneMuted: true, approvalToneMuted: true, errorToneMuted: true,
+    minSeconds: 30, quietUntil: Date.now() + 60000, quietScope: 'exceptErrors',
   })
   change('volume', 180)
   restoreDefaults(state, change)
@@ -577,4 +669,13 @@ test('legacy and live settings agree on the original sound, allowed sounds and 0
     }
   }
   assert.throws(() => Config({ approvalDelay: -1 }))
+  for (const quietScope of scopes) {
+    const prefs = { quietScope, quietUntil: 1800000000000, minSeconds: 15, toneMuted: true }
+    assert.deepEqual(legacy(prefs), { ...defaults, ...prefs })
+    for (const [key, value] of Object.entries(prefs)) assert.equal(Config(prefs)[key].get(), value)
+  }
+  for (const invalid of [{ quietUntil: -1 }, { quietScope: 'invalid' }, { minSeconds: 13 }]) {
+    assert.throws(() => Config(invalid))
+    assert.throws(() => legacy(invalid))
+  }
 })
