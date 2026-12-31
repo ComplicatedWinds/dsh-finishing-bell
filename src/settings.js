@@ -8,6 +8,7 @@ export const defaults = {
   enabled: true, volume: 100, tone: 'classic', approvalTone: 'drop', errorTone: 'wood',
   backgroundOnly: false, approvalDelay: 0,
   toneMuted: false, approvalToneMuted: false, errorToneMuted: false,
+  toneVolume: 100, approvalToneVolume: 100, errorToneVolume: 100, mutedSessions: [],
   minSeconds: 0, quietUntil: 0, quietScope: 'all',
 }
 export const thresholds = [0, 5, 10, 15, 30, 60, 120, 300]
@@ -27,6 +28,22 @@ export function isMuted(settings, key) {
   return settings[key] === 'off' || !!settings[key + 'Muted']
 }
 
+export function eventVolume(settings, key) {
+  return Math.min(maxVolume, settings.volume * (settings[key + 'Volume'] ?? 100) / 100)
+}
+
+export function toggleSession(ids, id) {
+  return ids.includes(id) ? ids.filter(item => item !== id) : [...ids, id]
+}
+
+export function silenceReason(s, key, id, focused) {
+  if (s.mutedSessions?.includes(id)) return 'sessionMuted'
+  if (isQuiet(s, key)) return 'quiet'
+  if (!s.enabled || isMuted(s, key) || !eventVolume(s, key)) return 'off'
+  if (s.backgroundOnly && focused?.()) return 'foreground'
+  return ''
+}
+
 export function toggleSound(settings, key, change) {
   if (settings[key] === 'off') return change(key, defaults[key])
   change(key + 'Muted', !settings[key + 'Muted'])
@@ -37,6 +54,14 @@ export function isQuiet(settings, key, now = Date.now()) {
   if (settings.quietScope === 'completionOnly') return key === 'tone'
   if (settings.quietScope === 'exceptErrors') return key !== 'errorTone'
   return true
+}
+
+// Update only at minute boundaries and for one minute after natural expiry.
+export function quietStatus(until, now = Date.now()) {
+  const remaining = Math.max(0, Math.ceil((until - now) / 60000))
+  const ended = until > 0 && !remaining && now < until + 60000
+  const next = remaining || ended ? until + (1 - remaining) * 60000 : 0
+  return { remaining, ended, next }
 }
 
 // The deadline is shared with other windows. Never overwrite a newer pause on expiry.
@@ -60,6 +85,7 @@ export function watchDeadline(subscribe, snapshot, refresh) {
 
 export function restoreDefaults(state, change) {
   for (const [key, value] of Object.entries(defaults)) {
+    if (key === 'mutedSessions' && !state[key]?.length) continue
     if (state[key] !== value) change(key, value)
   }
 }

@@ -16,6 +16,7 @@ const volume = Schema.number().min(0).max(maxVolume).default(defaults.volume)
 const clip = Schema.string().max(maxClipLength).pattern(/^pcm:(?:[A-Za-z0-9+/]{8})+$/)
 const fields = {
   enabled, volume,
+  mutedSessions: Schema.array(Schema.string().min(1).max(256)).default([]),
   backgroundOnly: Schema.boolean().default(defaults.backgroundOnly),
   approvalDelay: Schema.union(delays).default(defaults.approvalDelay),
   minSeconds: Schema.union(thresholds).default(defaults.minSeconds),
@@ -25,6 +26,7 @@ const fields = {
 for (const key of alerts) {
   fields[key] = Schema.union([...toneIds, 'off', clip]).default(defaults[key])
   fields[key + 'Muted'] = Schema.boolean().default(defaults[key + 'Muted'])
+  fields[key + 'Volume'] = Schema.number().min(0).max(maxVolume).default(defaults[key + 'Volume'])
 }
 export const Config = Schema.object(Object.fromEntries(Object.entries(fields).map(([k, field]) => [k, field.volatile()])))
 

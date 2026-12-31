@@ -11,6 +11,10 @@
     toneMuted: false,
     approvalToneMuted: false,
     errorToneMuted: false,
+    toneVolume: 100,
+    approvalToneVolume: 100,
+    errorToneVolume: 100,
+    mutedSessions: [],
     minSeconds: 0,
     quietUntil: 0,
     quietScope: "all"
@@ -29,6 +33,19 @@
   function isMuted(settings, key) {
     return settings[key] === "off" || !!settings[key + "Muted"];
   }
+  function eventVolume(settings, key) {
+    return Math.min(maxVolume, settings.volume * (settings[key + "Volume"] ?? 100) / 100);
+  }
+  function toggleSession(ids, id2) {
+    return ids.includes(id2) ? ids.filter((item) => item !== id2) : [...ids, id2];
+  }
+  function silenceReason(s, key, id2, focused) {
+    if (s.mutedSessions?.includes(id2)) return "sessionMuted";
+    if (isQuiet(s, key)) return "quiet";
+    if (!s.enabled || isMuted(s, key) || !eventVolume(s, key)) return "off";
+    if (s.backgroundOnly && focused?.()) return "foreground";
+    return "";
+  }
   function toggleSound(settings, key, change) {
     if (settings[key] === "off") return change(key, defaults[key]);
     change(key + "Muted", !settings[key + "Muted"]);
@@ -38,6 +55,12 @@
     if (settings.quietScope === "completionOnly") return key === "tone";
     if (settings.quietScope === "exceptErrors") return key !== "errorTone";
     return true;
+  }
+  function quietStatus(until, now = Date.now()) {
+    const remaining = Math.max(0, Math.ceil((until - now) / 6e4));
+    const ended = until > 0 && !remaining && now < until + 6e4;
+    const next = remaining || ended ? until + (1 - remaining) * 6e4 : 0;
+    return { remaining, ended, next };
   }
   function watchDeadline(subscribe, snapshot, refresh) {
     let timer, deadline;
@@ -61,6 +84,7 @@
   }
   function restoreDefaults(state, change) {
     for (const [key, value] of Object.entries(defaults)) {
+      if (key === "mutedSessions" && !state[key]?.length) continue;
       if (state[key] !== value) change(key, value);
     }
   }
@@ -126,12 +150,14 @@
       clearTimeout(timers.get(id2));
       timers.delete(id2);
       if (!waiting) return;
-      const seconds = delay();
-      if (seconds === null) return;
-      if (!seconds) return ring("approvalTone");
+      const policy = delay(id2);
+      if (policy === null) return;
+      const seconds = policy.seconds ?? policy;
+      const notify = () => ring("approvalTone", [{ id: id2, reason: policy.reason }]);
+      if (!seconds) return notify();
       timers.set(id2, setTimeout(() => {
         timers.delete(id2);
-        ring("approvalTone");
+        notify();
       }, seconds * 1e3));
     }
     function cancelMissing(hasRequest) {
@@ -155,7 +181,7 @@
       const before = previous;
       previous = current;
       if (!before || before.phase === "pending" || current.phase === "pending") return approvals.clear();
-      const alerts2 = /* @__PURE__ */ new Set();
+      const alerts2 = { tone: [], errorTone: [] };
       approvals.cancelMissing((id2) => current.byId[id2]?.pendingInteraction === "approval");
       for (const id2 of current.ids) {
         const row = current.byId[id2];
@@ -168,10 +194,9 @@
         if (!prior || prior.completed || prior.error || prior.turn !== now.turn) continue;
         const elapsed = now.time - prior.time;
         if (now.completed && elapsed >= 0 && elapsed < minSeconds() * 1e3) continue;
-        alerts2.add(now.error ? "errorTone" : "tone");
+        alerts2[now.error ? "errorTone" : "tone"].push({ id: id2, elapsed: elapsed >= 0 ? elapsed : void 0 });
       }
-      if (alerts2.has("tone")) ring("tone");
-      if (alerts2.has("errorTone")) ring("errorTone");
+      for (const [key, entries] of Object.entries(alerts2)) if (entries.length) ring(key, entries);
     }));
   }
   function watchApprovals(ctx, ring, delay = () => 0) {
@@ -202,14 +227,14 @@
     if (!form) return (key, value) => update({ [key]: value });
     let pending = {};
     const failed = /* @__PURE__ */ new Set();
-    let timer;
+    const timers = /* @__PURE__ */ new Map();
     function sync() {
       const saved = form.getSnapshot().value;
       if (saved) update(Object.fromEntries(Object.keys(defaults).map((key) => [key, pending[key]?.value ?? saved[key] ?? defaults[key]])));
     }
     ctx.effect(() => form.subscribe(sync));
     ctx.effect(() => () => {
-      clearTimeout(timer);
+      for (const timer of timers.values()) clearTimeout(timer);
       pending = {};
     });
     sync();
@@ -227,9 +252,9 @@
         } else failed.delete(key);
         update({ unsaved: failed.size > 0 });
       }
-      if (key !== "volume") return save();
-      clearTimeout(timer);
-      timer = setTimeout(save, 200);
+      if (key !== "volume" && !key.endsWith("Volume")) return save();
+      clearTimeout(timers.get(key));
+      timers.set(key, setTimeout(save, 200));
     };
   }
   function createPlayer(ctx, notice, focused = () => document.hasFocus()) {
@@ -237,11 +262,10 @@
     const nextAlert = /* @__PURE__ */ new Map();
     ctx.effect(() => () => audio?.close());
     return async function play(settings, preview = false, key = "tone") {
-      const { enabled, volume } = settings;
+      const volume = eventVolume(settings, key);
       const tone = settings[key] ?? defaults[key];
       if (tone === "off" || volume === 0) return;
-      if (!preview && (!enabled || isMuted(settings, key) || isQuiet(settings, key))) return;
-      if (!preview && settings.backgroundOnly && focused()) return;
+      if (!preview && silenceReason(settings, key, void 0, focused)) return;
       try {
         audio ??= new AudioContext();
         if (preview && audio.state === "suspended") await audio.resume();
@@ -313,6 +337,38 @@
     return { gain: output.gain, end: t + alertWindow };
   }
 
+  // src/history.js
+  var historyLimit = 20;
+  function createAlerts(snapshot, update, play, focused = () => document.hasFocus()) {
+    let serial = 0;
+    function delay(id2) {
+      const s = snapshot();
+      return { seconds: s.approvalDelay, reason: silenceReason(s, "approvalTone", id2) };
+    }
+    function ring(key, entries) {
+      const s = snapshot();
+      const time = Date.now();
+      const rows = entries.map(({ id: id2, elapsed, reason }) => ({
+        serial: ++serial,
+        id: id2,
+        key,
+        time,
+        elapsed,
+        reason: reason || silenceReason(s, key, id2, focused)
+      }));
+      update({ recent: rows.concat(s.recent).slice(0, historyLimit) });
+      if (rows.some((row) => !row.reason)) play(s, false, key);
+    }
+    return { delay, ring };
+  }
+  function openSession(ctx, id2) {
+    if (!ctx.sessions.list.getSnapshot().byId[id2]) return false;
+    const workspace = ctx.get("uiWorkspace");
+    if (!workspace?.openSession) return false;
+    workspace.openSession(id2);
+    return true;
+  }
+
   // src/panel.js
   function openPreferences(ctx, id2, close) {
     const navigation = ctx.get("pluginNavigation");
@@ -379,6 +435,16 @@
 .fb-settings strong { font-weight:600; font-size:14px; }
 .fb-settings p { font-size:12px; line-height:18px; color:var(--dsw-alias-label-secondary); margin:6px 0 10px; }
 .fb-settings .fb-volume { margin:12px 0; }
+.fb-settings .fb-sound .fb-volume { margin:6px 0; font-size:12px; color:var(--dsw-alias-label-secondary); }
+.fb-settings .fb-recent { margin-top:12px; }
+.fb-settings .fb-sessions select { width:100%; }
+.fb-settings .fb-log { margin:0; padding:0 4px; list-style:none; max-height:192px; overflow:auto; }
+.fb-settings .fb-entry { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:8px; padding:5px 0; }
+.fb-settings .fb-entry + .fb-entry { border-top:1px solid var(--dsw-alias-border-l3); }
+.fb-settings .fb-jump { min-width:0; border:0; flex-direction:column; align-items:stretch; text-align:start; gap:1px; padding:5px; }
+.fb-settings .fb-session { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.fb-settings .fb-meta { font-size:12px; color:var(--dsw-alias-label-secondary); overflow-wrap:anywhere; }
+.fb-settings .fb-jump:disabled { opacity:1; }
 .fb-settings .fb-quiet { display:grid; gap:8px; margin:10px 0; border-block:1px solid var(--dsw-alias-border-l3); padding:10px 0; }
 .fb-settings .fb-quiet p { margin:0; }
 .fb-settings .fb-presets { display:flex; flex-wrap:wrap; gap:4px; }
@@ -437,6 +503,26 @@
       resume: "结束勿扰",
       minutes: " 分钟",
       hour: "1 小时",
+      remaining: "剩余",
+      expired: "勿扰已结束，继续按原设置提醒。",
+      paused: "勿扰中",
+      foreground: "窗口在前台",
+      recent: "最近提醒",
+      clear: "清空记录",
+      noEvents: "当前窗口还没有提醒。",
+      recentHint: `只保留当前窗口最近 ${historyLimit} 条。点击会话名称可返回对话。`,
+      zeroGain: "该项音量为 0，请在「更多设置」中调高后试听。",
+      mute: "静音此会话",
+      unmute: "解除静音",
+      sessionMuted: "会话已静音",
+      sessions: "会话静音",
+      chooseSession: "选择要静音的主会话",
+      unavailable: "会话不可用",
+      noNavigation: "当前版本不支持跳转",
+      muteHint: "静音后仍会记录提醒。清空记录不会解除静音。",
+      master: "总音量",
+      effective: "实际音量",
+      gainHint: "各项音量按总音量的比例调节。100% 沿用总音量，实际音量最高 200%。",
       quietScope: "勿扰范围",
       all: "全部提醒",
       exceptErrors: "保留出错提醒",
@@ -472,7 +558,7 @@
       confirm: "确认切换",
       cancel: "取消",
       reset: "恢复默认设置",
-      resetHint: "将结束勿扰、移除所有自定义片段、开启全部提醒，并恢复默认音量、铃声和提醒方式。",
+      resetHint: "将结束勿扰、解除所有会话静音、移除自定义片段、开启全部提醒，并恢复默认音量、铃声和提醒方式。",
       resetConfirm: "确认恢复",
       formats: `支持客户端可解码的 MP3、WAV、OGG 等音频，最大 ${maxFileMB} MB。前 ${clipSeconds} 秒将存入 DSH 配置。切换铃声会移除该项的自定义片段。`,
       tooLarge: `文件超过 ${maxFileMB} MB，请先剪短。`,
@@ -496,6 +582,26 @@
       resume: "End quiet time",
       minutes: " min",
       hour: "1 hour",
+      remaining: "Remaining",
+      expired: "Quiet time ended. Your usual settings apply.",
+      paused: "Quiet time",
+      foreground: "Window focused",
+      recent: "Recent alerts",
+      clear: "Clear history",
+      noEvents: "No alerts in this window yet.",
+      recentHint: `Last ${historyLimit} alerts in this window only. Select a session to open it.`,
+      zeroGain: "This sound is at 0%. Raise its volume in More settings to preview it.",
+      mute: "Mute session",
+      unmute: "Unmute",
+      sessionMuted: "Session muted",
+      sessions: "Session muting",
+      chooseSession: "Choose a main session to mute",
+      unavailable: "Session unavailable",
+      noNavigation: "Navigation unavailable in this version",
+      muteHint: "Muted sessions still appear in history. Clearing history keeps them muted.",
+      master: "Master volume",
+      effective: "Output",
+      gainHint: "Each sound scales the master volume. At 100% it matches the master. Output is capped at 200%.",
       quietScope: "During quiet time",
       all: "Mute all alerts",
       exceptErrors: "Allow errors",
@@ -531,7 +637,7 @@
       confirm: "Switch sound",
       cancel: "Cancel",
       reset: "Restore defaults",
-      resetHint: "This ends quiet time, removes all custom clips, enables all alerts and resets volume, tones and preferences.",
+      resetHint: "This ends quiet time, unmutes all sessions, removes all custom clips, enables all alerts and resets volume, tones and preferences.",
       resetConfirm: "Restore",
       formats: `Choose a supported audio file such as MP3, WAV or OGG up to ${maxFileMB} MB. The first ${clipSeconds} seconds are saved in the DSH configuration. Changing a sound removes its custom clip.`,
       tooLarge: `Trim the file to ${maxFileMB} MB or less.`,
@@ -557,7 +663,7 @@
           listeners.add(listener);
           return () => listeners.delete(listener);
         };
-        let state = { ...defaults, audioNotice: "", unsaved: false, imports: {} };
+        let state = { ...defaults, audioNotice: "", unsaved: false, imports: {}, recent: [] };
         const snapshot = () => state;
         function update(fields) {
           state = { ...state, ...fields };
@@ -565,8 +671,7 @@
         }
         const change = bindSettings(ctx, form, update);
         const play = createPlayer(ctx, (audioNotice) => update({ audioNotice }));
-        const ring = (key) => play(state, false, key);
-        const delay = () => !state.enabled || !state.volume || isMuted(state, "approvalTone") || isQuiet(state, "approvalTone") ? null : state.approvalDelay;
+        const { ring, delay } = createAlerts(snapshot, update, play);
         watch(ctx, ring, delay, () => state.minSeconds);
         ctx.inject(["uiSession"], (scope) => watchApprovals(scope, ring, delay));
         ctx.effect(() => watchDeadline(subscribe, snapshot, () => update({})));
@@ -583,7 +688,26 @@
           importStatus(key, result.error);
           if (result.tone) change(key, result.tone);
         }
-        function Sound({ t, field, detailed, value, status, volume, muted }) {
+        function Volume({ label, field, value, output }) {
+          const sliderId = React.useId();
+          return h(
+            "div",
+            { className: "fb-row fb-volume" },
+            h("label", { htmlFor: sliderId }, label),
+            h("input", {
+              id: sliderId,
+              type: "range",
+              min: 0,
+              max: maxVolume,
+              value,
+              "aria-valuetext": `${value}%`,
+              onChange: (e) => change(field, e.target.valueAsNumber)
+            }),
+            h("output", { htmlFor: sliderId }, `${value}%`),
+            output && h("span", null, output)
+          );
+        }
+        function Sound({ t, field, detailed, value, status, volume, gain, muted }) {
           const file = React.useRef(null);
           const [pending, setPending] = React.useState(null);
           React.useEffect(() => setPending(null), [value]);
@@ -661,6 +785,13 @@
                 }
               })
             ),
+            !detailed && gain === 0 && h("p", null, t("zeroGain")),
+            detailed && h(Volume, {
+              label: `${t(field)} · ${t("volume")}`,
+              field: field + "Volume",
+              value: gain,
+              output: `${t("effective")} ${Number(volume.toFixed(2))}%`
+            }),
             pending && custom && h(
               "div",
               { className: "fb-row" },
@@ -684,8 +815,15 @@
         }
         function Quiet({ t, s, detailed }) {
           const [duration, setDuration] = React.useState("25");
+          const [, tick] = React.useReducer((n) => n + 1, 0);
           const minutes = Number(duration);
-          const active = s.quietUntil > Date.now();
+          const { remaining, ended, next } = quietStatus(s.quietUntil);
+          const active = remaining > 0;
+          React.useEffect(() => {
+            if (!next) return;
+            const timer = setTimeout(tick, Math.max(0, next - Date.now()));
+            return () => clearTimeout(timer);
+          }, [next]);
           const pause = (n) => change("quietUntil", Date.now() + n * 6e4);
           return h(
             "div",
@@ -696,6 +834,8 @@
               h("span", { role: "status" }, active ? quietLabel(t, s) : t("quiet")),
               active ? h("button", { type: "button", onClick: () => change("quietUntil", 0) }, t("resume")) : h("div", { className: "fb-presets" }, [15, 30, 60].map((n) => h("button", { key: n, type: "button", onClick: () => pause(n) }, n === 60 ? t("hour") : n + t("minutes"))))
             ),
+            active && h("p", null, `${t("remaining")} ${remaining}${t("minutes")}`),
+            ended && h("p", { role: "status" }, t("expired")),
             !detailed && !active && s.quietScope !== "all" && h("p", null, t(s.quietScope)),
             detailed && h(
               "label",
@@ -724,6 +864,104 @@
             )
           );
         }
+        const sessions = ctx.sessions.list;
+        const followSessions = (fn) => sessions.subscribe(fn);
+        const sessionSnapshot = () => sessions.getSnapshot();
+        function SessionSettings({ t, s, showHistory }) {
+          const { ids, byId } = React.useSyncExternalStore(followSessions, sessionSnapshot);
+          const [show, setShow] = React.useState(false);
+          const [failed, setFailed] = React.useState(false);
+          const canOpen = !!ctx.get("uiWorkspace")?.openSession;
+          const title = (id2) => byId[id2]?.displayTitle || byId[id2]?.title || id2;
+          const toggle = (id2) => change("mutedSessions", toggleSession(state.mutedSessions, id2));
+          function jump(id2) {
+            try {
+              setFailed(!openSession(ctx, id2));
+            } catch {
+              setFailed(true);
+            }
+          }
+          function muteButton(id2) {
+            const label = t(s.mutedSessions.includes(id2) ? "unmute" : "mute");
+            return h("button", { type: "button", "aria-label": `${label} · ${title(id2)}`, onClick: () => toggle(id2) }, label);
+          }
+          function record({ serial, id: id2, time, key, elapsed, reason }) {
+            const date = new Date(time);
+            const duration = elapsed == null ? "" : Math.round(elapsed / 1e3) + t("sec");
+            const when = date.toDateString() === (/* @__PURE__ */ new Date()).toDateString() ? date.toLocaleTimeString() : date.toLocaleString();
+            const info = [
+              when,
+              t(key),
+              duration,
+              reason && t(reason === "quiet" ? "paused" : reason),
+              !byId[id2] && t("unavailable")
+            ].filter(Boolean).join(" · ");
+            return h(
+              "li",
+              { key: serial, className: "fb-entry" },
+              h(
+                "button",
+                {
+                  type: "button",
+                  className: "fb-jump",
+                  title: `${title(id2)} · ${date.toLocaleString()}`,
+                  disabled: !byId[id2] || !canOpen,
+                  onClick: () => jump(id2)
+                },
+                h("span", { className: "fb-session" }, title(id2)),
+                h("span", { className: "fb-meta" }, info)
+              ),
+              (byId[id2] || s.mutedSessions.includes(id2)) && muteButton(id2)
+            );
+          }
+          return h(
+            React.Fragment,
+            null,
+            showHistory && h(
+              "section",
+              { className: "fb-recent", "aria-label": t("recent") },
+              h(
+                "div",
+                { className: "fb-row" },
+                h("strong", null, t("recent")),
+                h("button", {
+                  type: "button",
+                  disabled: !s.recent.length,
+                  onClick: () => {
+                    update({ recent: [] });
+                    setFailed(false);
+                  }
+                }, t("clear"))
+              ),
+              h("p", null, t(!s.recent.length ? "noEvents" : canOpen ? "recentHint" : "noNavigation")),
+              failed && h("p", { role: "status" }, t("unavailable")),
+              !!s.recent.length && h("ol", { className: "fb-log" }, s.recent.map(record))
+            ),
+            h(
+              "button",
+              { type: "button", className: "fb-more", "aria-expanded": show, onClick: () => setShow(!show) },
+              `${t("sessions")} (${s.mutedSessions.length})`,
+              h("span", { "aria-hidden": true }, show ? "−" : "+")
+            ),
+            show && h(
+              "div",
+              { className: "fb-sessions" },
+              h("p", null, t("muteHint")),
+              h(
+                "select",
+                { value: "", "aria-label": t("chooseSession"), onChange: (e) => toggle(e.target.value) },
+                h("option", { value: "", disabled: true }, t("chooseSession")),
+                ids.filter((id2) => byId[id2].origin !== "subagent" && !s.mutedSessions.includes(id2)).map((id2) => h("option", { value: id2, key: id2 }, title(id2)))
+              ),
+              s.mutedSessions.map((id2) => h(
+                "div",
+                { key: id2, className: "fb-entry" },
+                h("span", { className: "fb-session", title: title(id2) }, title(id2)),
+                muteButton(id2)
+              ))
+            )
+          );
+        }
         function Reset({ t, busy }) {
           const [confirm, setConfirm] = React.useState(false);
           function restore() {
@@ -739,7 +977,7 @@
             h("button", { type: "button", disabled: busy, onClick: restore }, t("resetConfirm"))
           ) : h("button", { type: "button", disabled: busy, onClick: () => setConfirm(true) }, t("reset")));
         }
-        function Preferences({ t, closePanel }) {
+        function Preferences({ t, closePanel, view }) {
           const s = React.useSyncExternalStore(subscribe, snapshot);
           const compact = !!closePanel;
           const [expanded, expand] = React.useState(false);
@@ -748,7 +986,6 @@
             if (expanded) expand(false);
             else if (!openPreferences(ctx, id, closePanel)) expand(true);
           }
-          const sliderId = React.useId();
           return h(
             "section",
             { className: "fb-settings", "aria-label": t("title") },
@@ -767,22 +1004,10 @@
               })
             ),
             !compact && form && h("p", null, t("hint")),
+            detailed && view !== "summary" && h(SessionSettings, { t, s, showHistory: !compact }),
             h(Quiet, { t, s, detailed }),
-            h(
-              "div",
-              { className: "fb-row fb-volume" },
-              h("label", { htmlFor: sliderId }, t("volume")),
-              h("input", {
-                id: sliderId,
-                type: "range",
-                min: 0,
-                max: maxVolume,
-                value: s.volume,
-                "aria-valuetext": `${s.volume}%`,
-                onChange: (e) => change("volume", e.target.valueAsNumber)
-              }),
-              h("output", { htmlFor: sliderId }, `${s.volume}%`)
-            ),
+            h(Volume, { label: t("master"), field: "volume", value: s.volume }),
+            detailed && h("p", null, t("gainHint")),
             detailed && h("p", null, t("soundHint")),
             alerts.map((field) => h(Sound, {
               key: field,
@@ -792,7 +1017,8 @@
               value: s[field],
               muted: isMuted(s, field),
               status: s.imports[field],
-              volume: s.volume
+              volume: eventVolume(s, field),
+              gain: s[field + "Volume"]
             })),
             alerts.some((key) => s[key] === "off") && h("p", null, t("legacyMute")),
             (s.volume === 0 || s.audioNotice) && h("p", { role: "status" }, t(s.volume === 0 ? "silent" : s.audioNotice)),
@@ -848,7 +1074,7 @@
           const trigger = React.useRef(null);
           const panel = React.useRef(null);
           const panelId = React.useId();
-          const muted = !s.enabled || !s.volume || alerts.every((key) => isMuted(s, key));
+          const muted = !s.enabled || alerts.every((key) => isMuted(s, key) || !eventVolume(s, key));
           const quiet = s.quietUntil > Date.now();
           const warning = !muted && s.audioNotice;
           const label = [t(muted ? "muted" : "title"), quiet && quietLabel(t, s), warning && t(warning)].filter(Boolean).join(" · ");

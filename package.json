@@ -1,6 +1,6 @@
 {
   "name": "dsh-finishing-bell",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Set custom in-app sounds for approvals, completed turns and errors in DeepSeek Harness.",
   "author": "ComplicatedWinds",
   "license": "GPL-3.0-only",

@@ -8,6 +8,8 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { apply, Config, name } from '../src/host.js'
 import { openPreferences, panelLayout } from '../src/panel.js'
+import { createAlerts, historyLimit, openSession } from '../src/history.js'
+import { eventVolume, quietStatus, toggleSession } from '../src/settings.js'
 import { bindSettings, createPlayer, watch, watchApprovals } from '../src/reminder.js'
 import { alerts, defaults, isMuted, isQuiet, maxClipLength, restoreDefaults, sampleRate,
   scopes, thresholds, toggleSound, toneIds, watchDeadline } from '../src/settings.js'
@@ -91,7 +93,7 @@ test('automatic goals signal only after the goal stops and the turn ends normall
 })
 
 // Exercise the public snapshot subscription independently of the sidebar component.
-function feed(legacy = false, delay, minSeconds) {
+function feed(legacy = false, delay, minSeconds, notify) {
   let snapshot = { phase: 'pending', ids: [], byId: {} }
   let listener, reset, rings = 0
   const disposers = [], keys = []
@@ -104,7 +106,7 @@ function feed(legacy = false, delay, minSeconds) {
     get: () => legacy ? undefined : { generation: { subscribe(fn) { reset = fn; return () => {} } } },
     on(event, fn) { assert.equal(event, 'connection/reset'); reset = fn },
     effect(fn) { disposers.push(fn()) },
-  }, key => { keys.push(key); rings++ }, delay, minSeconds)
+  }, (key, entries) => { keys.push(key); rings++; notify?.(key, entries) }, delay, minSeconds)
   return {
     keys, reset, dispose: () => disposers.forEach(fn => fn()),
     send(byId) {
@@ -504,6 +506,7 @@ test('restore resets custom clips, mute and policies, overriding a queued volume
     enabled: false, tone: 'pcm:AAAAAAAA', errorTone: 'off', approvalTone: 'wind',
     backgroundOnly: true, approvalDelay: 15,
     toneMuted: true, approvalToneMuted: true, errorToneMuted: true,
+    toneVolume: 0, approvalToneVolume: 25, errorToneVolume: 200, mutedSessions: ['work'],
     minSeconds: 30, quietUntil: Date.now() + 60000, quietScope: 'exceptErrors',
   })
   change('volume', 180)
@@ -659,6 +662,11 @@ test('legacy and live settings agree on the original sound, allowed sounds and 0
   assert.deepEqual(legacy({}), defaults)
   assert.deepEqual(legacy({ volume: 138, tone: 'wind' }), { ...defaults, volume: 138, tone: 'wind' })
   for (const key of alerts) {
+    for (const n of [0, 75, 200]) {
+      const field = key + 'Volume'
+      assert.equal(legacy({ [field]: n })[field], n)
+      assert.equal(Config({ [field]: n })[field].get(), n)
+    }
     for (const value of [...toneIds, 'off', 'pcm:AAAAAAAA']) {
       assert.equal(legacy({ [key]: value })[key], value)
       assert.equal(Config({ [key]: value })[key].get(), value)
@@ -674,8 +682,106 @@ test('legacy and live settings agree on the original sound, allowed sounds and 0
     assert.deepEqual(legacy(prefs), { ...defaults, ...prefs })
     for (const [key, value] of Object.entries(prefs)) assert.equal(Config(prefs)[key].get(), value)
   }
-  for (const invalid of [{ quietUntil: -1 }, { quietScope: 'invalid' }, { minSeconds: 13 }]) {
+  assert.deepEqual(Config({ mutedSessions: ['work'] }).mutedSessions.get(), ['work'])
+  assert.deepEqual(legacy({ mutedSessions: ['work'] }).mutedSessions, ['work'])
+  for (const invalid of [{ quietUntil: -1 }, { quietScope: 'invalid' }, { minSeconds: 13 },
+    { toneVolume: 201 }, { errorToneVolume: -1 }, { mutedSessions: [3] }, { mutedSessions: [''] }]) {
     assert.throws(() => Config(invalid))
     assert.throws(() => legacy(invalid))
   }
+})
+
+function history(initial = {}) {
+  const state = { ...defaults, recent: [], ...initial }
+  const sounds = []
+  const { ring, delay } = createAlerts(() => state, fields => Object.assign(state, fields),
+    (_, preview, key) => sounds.push(key), () => true)
+  return { state, sounds, ring, delay }
+}
+
+test('simultaneous main sessions retain individual records but play once for audible sessions', () => {
+  const { state, sounds, ring } = history({ mutedSessions: ['a'] })
+  const f = feed(false, undefined, undefined, ring)
+  const timed = (done, time) => ({ title: 'private', projectionValues: { finishingBell: { completed: done, turn: 1, time } } })
+  f.send({ a: timed(false, 100), b: timed(false, 200) })
+  f.send({ a: timed(true, 1800), b: timed(true, 5200) })
+  assert.deepEqual(sounds, ['tone'])
+  assert.deepEqual(state.recent.map(r => [r.id, r.elapsed, r.reason]), [['a', 1700, 'sessionMuted'], ['b', 5000, '']])
+  assert.ok(!JSON.stringify(state.recent).includes('private'))
+  ring('errorTone', [{ id: 'a' }])
+  assert.deepEqual(sounds, ['tone'])
+  state.recent = []
+  assert.deepEqual(state.mutedSessions, ['a'])
+  state.mutedSessions = toggleSession(state.mutedSessions, 'a')
+  ring('errorTone', [{ id: 'a' }])
+  assert.deepEqual(sounds, ['tone', 'errorTone'])
+  f.dispose()
+})
+
+test('records are bounded, newest first and independent of other windows', () => {
+  const { state, ring, sounds } = history({ backgroundOnly: true })
+  for (let i = 0; i <= historyLimit; i++) ring('tone', [{ id: String(i) }])
+  assert.equal(state.recent.length, 20)
+  assert.equal(state.recent[0].id, '20')
+  assert.equal(state.recent.at(-1).id, '1')
+  assert.equal(state.recent[0].reason, 'foreground')
+  assert.deepEqual(sounds, [])
+  assert.deepEqual(history().state.recent, [])
+})
+
+test('delayed approvals observe session mute and quiet scope at receipt and at expiry', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 })
+  const { state, ring, delay, sounds } = history({ approvalDelay: 5, quietUntil: 4000 })
+  const f = feed(true, delay, undefined, ring)
+  const waiting = { pendingInteraction: 'approval' }
+  f.send({ a: {} }); f.send({ a: waiting })
+  t.mock.timers.tick(5000)
+  assert.equal(state.recent[0].reason, 'quiet')
+  f.send({ a: {} }); f.send({ a: waiting })
+  state.mutedSessions = toggleSession([], 'a')
+  t.mock.timers.tick(5000)
+  assert.equal(state.recent[0].reason, 'sessionMuted')
+  assert.deepEqual(sounds, [])
+  state.quietScope = 'completionOnly'; state.quietUntil = 30000
+  ring('errorTone', [{ id: 'b' }])
+  assert.deepEqual(sounds, ['errorTone'])
+  f.dispose()
+})
+
+test('quiet status updates on minute boundaries and clears one minute after natural expiry', () => {
+  const end = 180000
+  assert.deepEqual(quietStatus(end, 119999), { remaining: 2, ended: false, next: 120000 })
+  assert.deepEqual(quietStatus(end, 120000), { remaining: 1, ended: false, next: end })
+  assert.deepEqual(quietStatus(end, end), { remaining: 0, ended: true, next: 240000 })
+  assert.deepEqual(quietStatus(end, 240000), { remaining: 0, ended: false, next: 0 })
+  assert.deepEqual(quietStatus(0, 1000), { remaining: 0, ended: false, next: 0 })
+})
+
+test('session navigation uses only known ids and the official workspace service', () => {
+  const opened = []
+  const ctx = { sessions: { list: { getSnapshot: () => ({ byId: { live: {} } }) } },
+    get: name => name === 'uiWorkspace' ? { openSession: id => opened.push(id) } : undefined }
+  assert.equal(openSession(ctx, 'live'), true)
+  assert.equal(openSession(ctx, 'gone'), false)
+  assert.equal(openSession({ ...ctx, get: () => undefined }, 'live'), false)
+  assert.deepEqual(opened, ['live'])
+})
+
+test('event and master volume edits debounce separately and preserve zero', t => {
+  const { change, state, writes } = settings(t)
+  change('volume', 150); change('toneVolume', 10); change('toneVolume', 50)
+  change('approvalToneVolume', 0); change('errorToneVolume', 200)
+  assert.deepEqual(alerts.map(k => eventVolume(state, k)), [75, 0, 200])
+  t.mock.timers.tick(200)
+  assert.equal(writes.length, 4)
+  assert.deepEqual(Object.fromEntries(writes.map(w => [w.key, w.next])),
+    { volume: 150, toneVolume: 50, approvalToneVolume: 0, errorToneVolume: 200 })
+})
+
+test('preview and automatic playback use the same event-specific gain', async t => {
+  const { play, peaks } = player(t)
+  const s = { ...defaults, volume: 150, toneVolume: 50, approvalToneVolume: 0 }
+  await play(s); await play(s, true); await play(s, true, 'approvalTone')
+  assert.deepEqual(peaks.slice(0, 2), peaks.slice(2))
+  assert.ok(Math.abs(peaks[0] - 0.21) < 1e-6)
 })

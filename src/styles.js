@@ -32,6 +32,16 @@ export const css = `
 .fb-settings strong { font-weight:600; font-size:14px; }
 .fb-settings p { font-size:12px; line-height:18px; color:var(--dsw-alias-label-secondary); margin:6px 0 10px; }
 .fb-settings .fb-volume { margin:12px 0; }
+.fb-settings .fb-sound .fb-volume { margin:6px 0; font-size:12px; color:var(--dsw-alias-label-secondary); }
+.fb-settings .fb-recent { margin-top:12px; }
+.fb-settings .fb-sessions select { width:100%; }
+.fb-settings .fb-log { margin:0; padding:0 4px; list-style:none; max-height:192px; overflow:auto; }
+.fb-settings .fb-entry { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:8px; padding:5px 0; }
+.fb-settings .fb-entry + .fb-entry { border-top:1px solid var(--dsw-alias-border-l3); }
+.fb-settings .fb-jump { min-width:0; border:0; flex-direction:column; align-items:stretch; text-align:start; gap:1px; padding:5px; }
+.fb-settings .fb-session { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.fb-settings .fb-meta { font-size:12px; color:var(--dsw-alias-label-secondary); overflow-wrap:anywhere; }
+.fb-settings .fb-jump:disabled { opacity:1; }
 .fb-settings .fb-quiet { display:grid; gap:8px; margin:10px 0; border-block:1px solid var(--dsw-alias-border-l3); padding:10px 0; }
 .fb-settings .fb-quiet p { margin:0; }
 .fb-settings .fb-presets { display:flex; flex-wrap:wrap; gap:4px; }

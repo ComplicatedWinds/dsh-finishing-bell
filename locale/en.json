@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Finishing bell",
-    "description": "Choose or import sounds for approvals, completions and errors in main DSH sessions. Mute individual alerts, pause them temporarily or skip short turns."
+    "description": "Choose sounds and volume for approvals, completions and errors. Open sessions from recent alerts, mute a session, import audio, set quiet time or skip short turns."
   }
 }

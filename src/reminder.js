@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * See NOTICE for the attribution term under GPLv3 section 7(b).
  */
-import { clipPrefix, defaults, isMuted, isQuiet } from './settings.js'
+import { clipPrefix, defaults, eventVolume, silenceReason } from './settings.js'
 import { playClip } from './clip.js'
 
 // One timer per waiting session. An answered or replaced prompt loses its timer.
@@ -18,12 +18,14 @@ function approvalTimers(ctx, ring, delay) {
     clearTimeout(timers.get(id))
     timers.delete(id)
     if (!waiting) return
-    const seconds = delay()
-    if (seconds === null) return // A request received during quiet time stays silent.
-    if (!seconds) return ring('approvalTone')
+    const policy = delay(id)
+    if (policy === null) return
+    const seconds = policy.seconds ?? policy
+    const notify = () => ring('approvalTone', [{ id, reason: policy.reason }])
+    if (!seconds) return notify()
     timers.set(id, setTimeout(() => {
       timers.delete(id)
-      ring('approvalTone')
+      notify()
     }, seconds * 1000))
   }
   function cancelMissing(hasRequest) {
@@ -47,7 +49,7 @@ export function watch(ctx, ring, delay = () => 0, minSeconds = () => 0) {
     const before = previous
     previous = current
     if (!before || before.phase === 'pending' || current.phase === 'pending') return approvals.clear()
-    const alerts = new Set()
+    const alerts = { tone: [], errorTone: [] }
     approvals.cancelMissing(id => current.byId[id]?.pendingInteraction === 'approval')
     for (const id of current.ids) {
       const row = current.byId[id]
@@ -62,10 +64,9 @@ export function watch(ctx, ring, delay = () => 0, minSeconds = () => 0) {
       // Use host event times, including turns already running when the window opened.
       const elapsed = now.time - prior.time
       if (now.completed && elapsed >= 0 && elapsed < minSeconds() * 1000) continue
-      alerts.add(now.error ? 'errorTone' : 'tone')
+      alerts[now.error ? 'errorTone' : 'tone'].push({ id, elapsed: elapsed >= 0 ? elapsed : undefined })
     }
-    if (alerts.has('tone')) ring('tone')
-    if (alerts.has('errorTone')) ring('errorTone')
+    for (const [key, entries] of Object.entries(alerts)) if (entries.length) ring(key, entries)
   }))
 }
 
@@ -101,7 +102,7 @@ export function bindSettings(ctx, form, update) {
   // Protect each edited field from older snapshots until its latest write settles.
   let pending = {}
   const failed = new Set()
-  let timer
+  const timers = new Map()
   function sync() {
     const saved = form.getSnapshot().value
     if (saved) update(Object.fromEntries(Object.keys(defaults).map(key =>
@@ -109,7 +110,7 @@ export function bindSettings(ctx, form, update) {
   }
   ctx.effect(() => form.subscribe(sync))
   ctx.effect(() => () => {
-    clearTimeout(timer)
+    for (const timer of timers.values()) clearTimeout(timer)
     pending = {} // Invalidate replies from saves already in flight at unload.
   })
   sync()
@@ -128,9 +129,9 @@ export function bindSettings(ctx, form, update) {
       } else failed.delete(key)
       update({ unsaved: failed.size > 0 })
     }
-    if (key !== 'volume') return save()
-    clearTimeout(timer)
-    timer = setTimeout(save, 200)
+    if (key !== 'volume' && !key.endsWith('Volume')) return save()
+    clearTimeout(timers.get(key))
+    timers.set(key, setTimeout(save, 200))
   }
 }
 
@@ -139,11 +140,10 @@ export function createPlayer(ctx, notice, focused = () => document.hasFocus()) {
   const nextAlert = new Map()
   ctx.effect(() => () => audio?.close())
   return async function play(settings, preview = false, key = 'tone') {
-    const { enabled, volume } = settings
+    const volume = eventVolume(settings, key)
     const tone = settings[key] ?? defaults[key]
     if (tone === 'off' || volume === 0) return
-    if (!preview && (!enabled || isMuted(settings, key) || isQuiet(settings, key))) return
-    if (!preview && settings.backgroundOnly && focused()) return
+    if (!preview && silenceReason(settings, key, undefined, focused)) return
     try {
       audio ??= new AudioContext()
       // Queue nothing while locked. A later gesture must never replay old alerts.
