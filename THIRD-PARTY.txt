@@ -2,6 +2,8 @@ Bundled third-party libraries
 
 @deepseek-ai/schemastery 3.21.0 and @deepseek-ai/cosmokit 1.11.0
 Copyright (c) 2021-present Shigma
+Finishing Bell 0.1.6 modifies the bundled Schemastery copy to reject
+string callbacks. See scripts/prepare-schema.js for the build step.
 
 zod 4.6.6
 Copyright (c) 2025 Colin McDonnell

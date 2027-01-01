@@ -32,6 +32,21 @@ test('the npm package, host and bundle patch register the same plugin', () => {
   assert.equal(patch.match(/\bname:\s*(\S+)/)[1], name)
 })
 
+test('published bundles contain no string-based code execution', () => {
+  for (const file of ['index.js', 'client.js']) {
+    const code = readFileSync(new URL('../' + file, import.meta.url), 'utf8')
+    assert.doesNotMatch(code, /\b(?:eval|Function)\s*\(/, file)
+  }
+})
+
+test('bundled settings accept saved values and reject invalid audio', async () => {
+  const { Config: bundled } = await import('../index.js')
+  const saved = { volume: 138, enabled: false, tone: 'pcm:AAAAAAAA', mutedSessions: ['work'] }
+  const output = bundled(saved)
+  for (const [key, value] of Object.entries(saved)) assert.deepEqual(output[key].get(), value)
+  assert.throws(() => bundled({ tone: 'pcm:BAD' }), /tone/)
+})
+
 test('More settings closes the popover before opening this bundle on supported clients', () => {
   const calls = []
   const ctx = {

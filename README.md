@@ -1,4 +1,4 @@
-# 完成提示音 · Finishing Bell (0.1.5)
+# 完成提示音 · Finishing Bell (0.1.6)
 
 [![npm 最新版本](https://img.shields.io/npm/v/dsh-finishing-bell?style=flat-square&logo=npm&logoColor=white&color=CB3837)](https://www.npmjs.com/package/dsh-finishing-bell) [![GitHub 星标数](https://img.shields.io/github/stars/ComplicatedWinds/dsh-finishing-bell?style=flat-square&logo=github&label=Stars&color=4264A6)](https://github.com/ComplicatedWinds/dsh-finishing-bell) [![最近提交](https://img.shields.io/github/last-commit/ComplicatedWinds/dsh-finishing-bell?style=flat-square&color=16816D)](https://github.com/ComplicatedWinds/dsh-finishing-bell/commits/master/) [![许可证 GPL-3.0-only](https://img.shields.io/npm/l/dsh-finishing-bell?style=flat-square&color=6F55A2)](LICENSE)
 
@@ -12,6 +12,8 @@
 2. 点击「安装」，完成后选择「立即启用」。
 
 如果只有源码，在仓库根目录依次运行 `npm ci` 和 `npm pack` 即可生成安装包。
+
+从 0.1.6 起，安装包中的配置校验库会拒绝以字符串保存的回调函数。原有音量、铃声和静音设置可以继续使用。构建时的改动见 [配置库处理脚本](scripts/prepare-schema.js)。
 
 ## 在线安装
 

@@ -1,6 +1,6 @@
 {
   "name": "dsh-finishing-bell",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Set custom in-app sounds for approvals, completed turns and errors in DeepSeek Harness.",
   "author": "ComplicatedWinds",
   "license": "GPL-3.0-only",
@@ -23,7 +23,7 @@
   },
   "files": [
     "index.js", "client.js", "cordis.patch.yml", "icon.svg", "locale/*.json",
-    "src/*.js", "tests/*.js", "LICENSE", "NOTICE", "THIRD-PARTY.txt"
+    "src/*.js", "scripts/prepare-schema.js", "tests/*.js", "LICENSE", "NOTICE", "THIRD-PARTY.txt"
   ],
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
@@ -34,9 +34,10 @@
     }
   },
   "scripts": {
-    "build": "esbuild src/host.js --bundle --platform=node --target=node20 --format=esm --minify --outfile=index.js && esbuild src/client.js --bundle --target=es2022 --charset=utf8 --outfile=client.js",
-    "test": "node tests/chime.test.js",
-    "prepack": "npm test && npm run build"
+    "build:schema": "node scripts/prepare-schema.js < node_modules/@deepseek-ai/schemastery/lib/index.mjs > .build-schema.mjs",
+    "build": "npm run build:schema && esbuild src/host.js --alias:@deepseek-ai/schemastery=./.build-schema.mjs --bundle --platform=node --target=node20 --format=esm --minify --outfile=index.js && esbuild src/client.js --bundle --target=es2022 --charset=utf8 --outfile=client.js",
+    "test": "node --disallow-code-generation-from-strings tests/chime.test.js",
+    "prepack": "npm run build && npm test"
   },
   "devDependencies": {
     "@deepseek-ai/schemastery": "3.21.0",
