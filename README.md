@@ -1,10 +1,12 @@
-# 完成提示音 · Finishing Bell (0.1.6)
+# 完成提示音 · Finishing Bell (0.1.7)
 
 [![npm 最新版本](https://img.shields.io/npm/v/dsh-finishing-bell?style=flat-square&logo=npm&logoColor=white&color=CB3837)](https://www.npmjs.com/package/dsh-finishing-bell) [![GitHub 星标数](https://img.shields.io/github/stars/ComplicatedWinds/dsh-finishing-bell?style=flat-square&logo=github&label=Stars&color=4264A6)](https://github.com/ComplicatedWinds/dsh-finishing-bell) [![最近提交](https://img.shields.io/github/last-commit/ComplicatedWinds/dsh-finishing-bell?style=flat-square&color=16816D)](https://github.com/ComplicatedWinds/dsh-finishing-bell/commits/master/) [![许可证 GPL-3.0-only](https://img.shields.io/npm/l/dsh-finishing-bell?style=flat-square&color=6F55A2)](LICENSE)
 
 > 本产品是Deepseek Harness的插件。本产品采用AI辅助快速形成，如不符合使用习惯，请见谅。
 
 当 DeepSeek Harness 的主会话**等待审批、完成一轮任务或出错**时，Finishing Bell 会在应用内播放对应的铃声，不发送系统通知。三类提醒可分别设置铃声和音量。
+
+Finishing Bell 0.1.6 已通过 DSH `0.4.1-alpha.2` 的组件兼容性测试。升级 DSH 后可继续使用现有插件和设置，无需重新安装。
 
 ## 快速上手
 

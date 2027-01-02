@@ -1,18 +1,27 @@
 {
   "name": "dsh-finishing-bell",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Set custom in-app sounds for approvals, completed turns and errors in DeepSeek Harness.",
-  "author": "ComplicatedWinds",
+  "author": "bihongcue876",
   "license": "GPL-3.0-only",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/ComplicatedWinds/dsh-finishing-bell.git"
   },
-  "keywords": ["dsh-plugin", "deepseek-harness", "notification", "audio"],
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "notification",
+    "audio"
+  ],
   "type": "module",
   "main": "./index.js",
-  "publishConfig": { "registry": "https://registry.npmjs.org/" },
-  "engines": { "dsh": ">=0.0.1-0 <0.5.0-0" },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/"
+  },
+  "engines": {
+    "dsh": ">=0.0.1-0 <0.5.0-0"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -22,15 +31,30 @@
     "./package.json": "./package.json"
   },
   "files": [
-    "index.js", "client.js", "cordis.patch.yml", "icon.svg", "locale/*.json",
-    "src/*.js", "scripts/prepare-schema.js", "tests/*.js", "LICENSE", "NOTICE", "THIRD-PARTY.txt"
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "icon.svg",
+    "locale/*.json",
+    "src/*.js",
+    "scripts/prepare-schema.js",
+    "tests/*.js",
+    "LICENSE",
+    "NOTICE",
+    "THIRD-PARTY.txt"
   ],
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-sidebar", "@deepseek-ai/dsh-client-locale", "@deepseek-ai/dsh-client-ui-settings"]
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
     }
   },
   "scripts": {

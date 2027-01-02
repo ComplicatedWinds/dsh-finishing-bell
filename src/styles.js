@@ -29,6 +29,12 @@ export const css = `
 .fb-settings { font-size:13px; line-height:20px; width:100%; max-width:560px; box-sizing:border-box;
   color:var(--dsw-alias-label-primary); container-type:inline-size; }
 .fb-settings .fb-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
+.fb-settings .fb-star { margin-bottom:14px; padding:6px 10px; gap:2px 8px; border-radius:var(--dsw-radius-md);
+  background:color-mix(in srgb, var(--dsw-alias-state-warn-primary, currentColor) 9%, transparent); overflow-wrap:anywhere; }
+.fb-settings .fb-star a { display:inline-flex; align-items:center; gap:4px; min-height:32px; margin-inline-start:auto;
+  color:inherit; font-weight:600; text-decoration:none; }
+.fb-settings .fb-star a span:first-child { color:var(--dsw-alias-state-warn-primary, currentColor); }
+.fb-settings .fb-star a:hover, .fb-settings .fb-star a:focus-visible { text-decoration:underline; text-underline-offset:3px; }
 .fb-settings strong { font-weight:600; font-size:14px; }
 .fb-settings p { font-size:12px; line-height:18px; color:var(--dsw-alias-label-secondary); margin:6px 0 10px; }
 .fb-settings .fb-volume { margin:12px 0; }
@@ -79,7 +85,7 @@ export const css = `
 .fb-settings .fb-quick button { min-width:32px; }
 @media (pointer:coarse) {
   .fb-settings .fb-quick button { min-width:44px; }
-  .fb-settings :is(button:not(.fb-switch),select,.fb-check,input[type=number]) { min-height:44px; }
+  .fb-settings :is(button:not(.fb-switch),select,.fb-check,input[type=number],.fb-star a) { min-height:44px; }
   .fb-settings .fb-switch { position:relative; }
   .fb-settings .fb-switch::after { content:''; position:absolute; inset:-12px -4px; }
 }

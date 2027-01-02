@@ -15,6 +15,8 @@ const id = 'dsh-finishing-bell'
 const strings = {
   zh: {
     title: '完成提示音', enabled: '启用提示音', muted: '完成提示音已静音',
+    starHint: '如果觉得此插件有用，请帮忙点星。', starLink: '前往原仓库',
+    starTarget: '在新窗口打开 GitHub 原仓库',
     tone: '完成', approvalTone: '等待审批', errorTone: '出错',
     quiet: '快捷勿扰', until: '勿扰至', resume: '结束勿扰', minutes: ' 分钟', hour: '1 小时',
     remaining: '剩余', expired: '勿扰已结束，继续按原设置提醒。', paused: '勿扰中', foreground: '窗口在前台',
@@ -45,6 +47,8 @@ const strings = {
   },
   en: {
     title: 'Finishing bell', enabled: 'Enable sounds', muted: 'Finishing bell muted',
+    starHint: 'If you find this plugin useful, please give it a star.', starLink: 'Star on GitHub',
+    starTarget: 'Opens the original GitHub repository in a new window',
     tone: 'Completed', approvalTone: 'Approval', errorTone: 'Error',
     quiet: 'Do not disturb', until: 'Quiet until', resume: 'End quiet time', minutes: ' min', hour: '1 hour',
     remaining: 'Remaining', expired: 'Quiet time ended. Your usual settings apply.', paused: 'Quiet time', foreground: 'Window focused',
@@ -281,6 +285,11 @@ window.__ModuleLoader__.load({
         }
         return h('section', { className: 'fb-settings', 'aria-label': t('title') },
           !compact && h('style', null, css),
+          !compact && view !== 'summary' && h('div', { className: 'fb-row fb-star' },
+            h('span', null, t('starHint')),
+            h('a', { href: 'https://github.com/ComplicatedWinds/dsh-finishing-bell', target: '_blank', rel: 'noopener noreferrer',
+              'aria-label': `${t('starLink')} · ${t('starTarget')}`, title: t('starTarget') },
+              h('span', { 'aria-hidden': true }, '★'), t('starLink'), h('span', { 'aria-hidden': true }, '↗'))),
           h('div', { className: 'fb-row' }, h('strong', null, t(compact ? 'title' : 'enabled')),
             h('button', { className: 'fb-switch', type: 'button', role: 'switch', 'aria-label': t('enabled'),
               'aria-checked': s.enabled, onClick: () => change('enabled', !s.enabled) })),

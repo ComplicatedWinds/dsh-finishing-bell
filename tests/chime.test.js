@@ -177,6 +177,32 @@ test('history, switching sessions and duplicate snapshots do not ring, live back
   assert.equal(f.send({ a: row(3, true) }), 2)
 })
 
+test('relisting a released session or restoring its cached result stays silent until a new live turn', () => {
+  // DSH 0.4.1-alpha.2 keeps stored sessions listed on release, with or without cached projections.
+  for (const released of [{ running: false }, { running: false, ...row(1, true) }]) {
+    const f = feed()
+    f.send({ a: row(1, false) })
+    f.send({ a: row(1, true) })
+    f.send({ a: released })
+    f.send({ a: row(1, true) })
+    assert.deepEqual(f.keys, ['tone'])
+    f.send({ a: row(2, false) })
+    f.send({ a: row(2, true) })
+    assert.deepEqual(f.keys, ['tone', 'tone'])
+    f.dispose()
+  }
+})
+
+test('permanent removal discards an open turn without interrupting other sessions', () => {
+  const notified = []
+  const f = feed(false, undefined, undefined, (_, entries) => notified.push(...entries.map(entry => entry.id)))
+  f.send({ a: row(1, false), b: row(1, false) })
+  f.send({ b: row(1, false) })
+  f.send({ a: row(1, true), b: row(1, true) })
+  assert.deepEqual(notified, ['b'])
+  f.dispose()
+})
+
 test('neither connection API replays a completion, a different turn or a child', () => {
   for (const legacy of [true, false]) {
     const f = feed(legacy)
