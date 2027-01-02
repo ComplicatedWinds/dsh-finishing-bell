@@ -3,8 +3,14 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * See NOTICE for the attribution term under GPLv3 section 7(b).
  */
-import { clipPrefix, defaults, eventVolume, silenceReason } from './settings.js'
+import { clipPrefix, defaults, eventVolume } from './settings.js'
 import { playClip } from './clip.js'
+
+function onReset(ctx, reset) {
+  const generation = ctx.get('connection')?.generation
+  if (generation) ctx.effect(() => generation.subscribe(reset))
+  else ctx.on('connection/reset', reset)
+}
 
 // One timer per waiting session. An answered or replaced prompt loses its timer.
 function approvalTimers(ctx, ring, delay) {
@@ -18,10 +24,8 @@ function approvalTimers(ctx, ring, delay) {
     clearTimeout(timers.get(id))
     timers.delete(id)
     if (!waiting) return
-    const policy = delay(id)
-    if (policy === null) return
-    const seconds = policy.seconds ?? policy
-    const notify = () => ring('approvalTone', [{ id, reason: policy.reason }])
+    const { seconds, reason } = delay(id)
+    const notify = () => ring('approvalTone', [{ id, reason }])
     if (!seconds) return notify()
     timers.set(id, setTimeout(() => {
       timers.delete(id)
@@ -35,14 +39,11 @@ function approvalTimers(ctx, ring, delay) {
 }
 
 // Only a live transition of the same main-session turn can ring. No history replay.
-export function watch(ctx, ring, delay = () => 0, minSeconds = () => 0) {
+export function watch(ctx, ring, delay, minSeconds = () => 0) {
   const list = ctx.sessions.list
   const approvals = approvalTimers(ctx, ring, delay)
   let previous = list.getSnapshot()
-  const reset = () => { previous = undefined; approvals.clear() }
-  const generation = ctx.get('connection')?.generation
-  if (generation) ctx.effect(() => generation.subscribe(reset))
-  else ctx.on('connection/reset', reset)
+  onReset(ctx, () => { previous = undefined; approvals.clear() })
 
   ctx.effect(() => list.subscribe(() => {
     const current = list.getSnapshot()
@@ -71,14 +72,12 @@ export function watch(ctx, ring, delay = () => 0, minSeconds = () => 0) {
 }
 
 // Observe the same actionable requests as the approval UI. Never join the answer chain.
-export function watchApprovals(ctx, ring, delay = () => 0) {
+export function watchApprovals(ctx, ring, delay) {
   const stream = ctx.uiSession.pendingInteractions ?? ctx.uiSession.sessionStatus
   const approvals = approvalTimers(ctx, ring, delay)
   const request = row => row?.pendingInteraction ?? row
   let previous = stream.getSnapshot()
-  const generation = ctx.get('connection')?.generation
-  if (generation) ctx.effect(() => generation.subscribe(approvals.clear))
-  else ctx.on('connection/reset', approvals.clear)
+  onReset(ctx, approvals.clear)
   ctx.effect(() => stream.subscribe(() => {
     const current = stream.getSnapshot()
     const before = previous
@@ -102,7 +101,6 @@ export function bindSettings(ctx, form, update) {
   // Protect each edited field from older snapshots until its latest write settles.
   let pending = {}
   const failed = new Set()
-  const timers = new Map()
   function sync() {
     const saved = form.getSnapshot().value
     if (saved) update(Object.fromEntries(Object.keys(defaults).map(key =>
@@ -110,12 +108,13 @@ export function bindSettings(ctx, form, update) {
   }
   ctx.effect(() => form.subscribe(sync))
   ctx.effect(() => () => {
-    for (const timer of timers.values()) clearTimeout(timer)
+    for (const edit of Object.values(pending)) clearTimeout(edit.timer)
     pending = {} // Invalidate replies from saves already in flight at unload.
   })
   sync()
 
   return (key, value) => {
+    clearTimeout(pending[key]?.timer)
     const edit = { value }
     pending[key] = edit
     update({ [key]: value })
@@ -130,20 +129,19 @@ export function bindSettings(ctx, form, update) {
       update({ unsaved: failed.size > 0 })
     }
     if (key !== 'volume' && !key.endsWith('Volume')) return save()
-    clearTimeout(timers.get(key))
-    timers.set(key, setTimeout(save, 200))
+    edit.timer = setTimeout(save, 200)
   }
 }
 
-export function createPlayer(ctx, notice, focused = () => document.hasFocus()) {
+// Automatic alerts have already been filtered when their history rows were created.
+export function createPlayer(ctx, notice) {
   let audio, last
   const nextAlert = new Map()
   ctx.effect(() => () => audio?.close())
   return async function play(settings, preview = false, key = 'tone') {
     const volume = eventVolume(settings, key)
-    const tone = settings[key] ?? defaults[key]
+    const tone = settings[key]
     if (tone === 'off' || volume === 0) return
-    if (!preview && silenceReason(settings, key, undefined, focused)) return
     try {
       audio ??= new AudioContext()
       // Queue nothing while locked. A later gesture must never replay old alerts.

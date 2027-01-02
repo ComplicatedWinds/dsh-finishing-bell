@@ -25,11 +25,11 @@ export const maxClipLength = clipPrefix.length + sampleRate * clipSeconds * 8 / 
 
 // In 0.1.3, 'off' replaced the original sound. Only restore it on explicit opt-in.
 export function isMuted(settings, key) {
-  return settings[key] === 'off' || !!settings[key + 'Muted']
+  return settings[key] === 'off' || settings[key + 'Muted']
 }
 
 export function eventVolume(settings, key) {
-  return Math.min(maxVolume, settings.volume * (settings[key + 'Volume'] ?? 100) / 100)
+  return Math.min(maxVolume, settings.volume * settings[key + 'Volume'] / 100)
 }
 
 export function toggleSession(ids, id) {
@@ -37,7 +37,7 @@ export function toggleSession(ids, id) {
 }
 
 export function silenceReason(s, key, id, focused) {
-  if (s.mutedSessions?.includes(id)) return 'sessionMuted'
+  if (s.mutedSessions.includes(id)) return 'sessionMuted'
   if (isQuiet(s, key)) return 'quiet'
   if (!s.enabled || isMuted(s, key) || !eventVolume(s, key)) return 'off'
   if (s.backgroundOnly && focused?.()) return 'foreground'
@@ -50,7 +50,7 @@ export function toggleSound(settings, key, change) {
 }
 
 export function isQuiet(settings, key, now = Date.now()) {
-  if ((settings.quietUntil ?? 0) <= now) return false
+  if (settings.quietUntil <= now) return false
   if (settings.quietScope === 'completionOnly') return key === 'tone'
   if (settings.quietScope === 'exceptErrors') return key !== 'errorTone'
   return true
@@ -73,9 +73,10 @@ export function watchDeadline(subscribe, snapshot, refresh) {
     else refresh()
   }
   function schedule() {
-    if (deadline === snapshot().quietUntil) return
+    const { quietUntil } = snapshot()
+    if (deadline === quietUntil) return
     clearTimeout(timer)
-    deadline = snapshot().quietUntil
+    deadline = quietUntil
     if (deadline > Date.now()) check()
   }
   schedule()
@@ -85,7 +86,7 @@ export function watchDeadline(subscribe, snapshot, refresh) {
 
 export function restoreDefaults(state, change) {
   for (const [key, value] of Object.entries(defaults)) {
-    if (key === 'mutedSessions' && !state[key]?.length) continue
+    if (key === 'mutedSessions' && !state[key].length) continue
     if (state[key] !== value) change(key, value)
   }
 }

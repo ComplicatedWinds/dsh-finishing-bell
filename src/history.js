@@ -13,7 +13,8 @@ export function createAlerts(snapshot, update, play, focused = () => document.ha
   function delay(id) {
     const s = snapshot()
     // Quiet or muted requests must not sound when their timer outlives the pause.
-    return { seconds: s.approvalDelay, reason: silenceReason(s, 'approvalTone', id) }
+    const seconds = s.approvalDelay
+    return { seconds, reason: seconds ? silenceReason(s, 'approvalTone', id) : '' }
   }
   function ring(key, entries) {
     const s = snapshot()
@@ -23,7 +24,7 @@ export function createAlerts(snapshot, update, play, focused = () => document.ha
       reason: reason || silenceReason(s, key, id, focused),
     }))
     update({ recent: rows.concat(s.recent).slice(0, historyLimit) })
-    if (rows.some(row => !row.reason)) play(s, false, key)
+    if (rows.some(row => !row.reason)) return play(s, false, key)
   }
   return { delay, ring }
 }

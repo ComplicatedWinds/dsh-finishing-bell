@@ -31,16 +31,16 @@
   var clipPrefix = "pcm:";
   var maxClipLength = clipPrefix.length + sampleRate * clipSeconds * 8 / 3;
   function isMuted(settings, key) {
-    return settings[key] === "off" || !!settings[key + "Muted"];
+    return settings[key] === "off" || settings[key + "Muted"];
   }
   function eventVolume(settings, key) {
-    return Math.min(maxVolume, settings.volume * (settings[key + "Volume"] ?? 100) / 100);
+    return Math.min(maxVolume, settings.volume * settings[key + "Volume"] / 100);
   }
   function toggleSession(ids, id2) {
     return ids.includes(id2) ? ids.filter((item) => item !== id2) : [...ids, id2];
   }
   function silenceReason(s, key, id2, focused) {
-    if (s.mutedSessions?.includes(id2)) return "sessionMuted";
+    if (s.mutedSessions.includes(id2)) return "sessionMuted";
     if (isQuiet(s, key)) return "quiet";
     if (!s.enabled || isMuted(s, key) || !eventVolume(s, key)) return "off";
     if (s.backgroundOnly && focused?.()) return "foreground";
@@ -51,7 +51,7 @@
     change(key + "Muted", !settings[key + "Muted"]);
   }
   function isQuiet(settings, key, now = Date.now()) {
-    if ((settings.quietUntil ?? 0) <= now) return false;
+    if (settings.quietUntil <= now) return false;
     if (settings.quietScope === "completionOnly") return key === "tone";
     if (settings.quietScope === "exceptErrors") return key !== "errorTone";
     return true;
@@ -70,9 +70,10 @@
       else refresh();
     }
     function schedule() {
-      if (deadline === snapshot().quietUntil) return;
+      const { quietUntil } = snapshot();
+      if (deadline === quietUntil) return;
       clearTimeout(timer);
-      deadline = snapshot().quietUntil;
+      deadline = quietUntil;
       if (deadline > Date.now()) check();
     }
     schedule();
@@ -84,7 +85,7 @@
   }
   function restoreDefaults(state, change) {
     for (const [key, value] of Object.entries(defaults)) {
-      if (key === "mutedSessions" && !state[key]?.length) continue;
+      if (key === "mutedSessions" && !state[key].length) continue;
       if (state[key] !== value) change(key, value);
     }
   }
@@ -139,6 +140,11 @@
   }
 
   // src/reminder.js
+  function onReset(ctx, reset) {
+    const generation = ctx.get("connection")?.generation;
+    if (generation) ctx.effect(() => generation.subscribe(reset));
+    else ctx.on("connection/reset", reset);
+  }
   function approvalTimers(ctx, ring, delay) {
     const timers = /* @__PURE__ */ new Map();
     function clear() {
@@ -150,10 +156,8 @@
       clearTimeout(timers.get(id2));
       timers.delete(id2);
       if (!waiting) return;
-      const policy = delay(id2);
-      if (policy === null) return;
-      const seconds = policy.seconds ?? policy;
-      const notify = () => ring("approvalTone", [{ id: id2, reason: policy.reason }]);
+      const { seconds, reason } = delay(id2);
+      const notify = () => ring("approvalTone", [{ id: id2, reason }]);
       if (!seconds) return notify();
       timers.set(id2, setTimeout(() => {
         timers.delete(id2);
@@ -165,17 +169,14 @@
     }
     return { changed, clear, cancelMissing };
   }
-  function watch(ctx, ring, delay = () => 0, minSeconds = () => 0) {
+  function watch(ctx, ring, delay, minSeconds = () => 0) {
     const list = ctx.sessions.list;
     const approvals = approvalTimers(ctx, ring, delay);
     let previous = list.getSnapshot();
-    const reset = () => {
+    onReset(ctx, () => {
       previous = void 0;
       approvals.clear();
-    };
-    const generation = ctx.get("connection")?.generation;
-    if (generation) ctx.effect(() => generation.subscribe(reset));
-    else ctx.on("connection/reset", reset);
+    });
     ctx.effect(() => list.subscribe(() => {
       const current = list.getSnapshot();
       const before = previous;
@@ -199,14 +200,12 @@
       for (const [key, entries] of Object.entries(alerts2)) if (entries.length) ring(key, entries);
     }));
   }
-  function watchApprovals(ctx, ring, delay = () => 0) {
+  function watchApprovals(ctx, ring, delay) {
     const stream = ctx.uiSession.pendingInteractions ?? ctx.uiSession.sessionStatus;
     const approvals = approvalTimers(ctx, ring, delay);
     const request = (row) => row?.pendingInteraction ?? row;
     let previous = stream.getSnapshot();
-    const generation = ctx.get("connection")?.generation;
-    if (generation) ctx.effect(() => generation.subscribe(approvals.clear));
-    else ctx.on("connection/reset", approvals.clear);
+    onReset(ctx, approvals.clear);
     ctx.effect(() => stream.subscribe(() => {
       const current = stream.getSnapshot();
       const before = previous;
@@ -227,18 +226,18 @@
     if (!form) return (key, value) => update({ [key]: value });
     let pending = {};
     const failed = /* @__PURE__ */ new Set();
-    const timers = /* @__PURE__ */ new Map();
     function sync() {
       const saved = form.getSnapshot().value;
       if (saved) update(Object.fromEntries(Object.keys(defaults).map((key) => [key, pending[key]?.value ?? saved[key] ?? defaults[key]])));
     }
     ctx.effect(() => form.subscribe(sync));
     ctx.effect(() => () => {
-      for (const timer of timers.values()) clearTimeout(timer);
+      for (const edit of Object.values(pending)) clearTimeout(edit.timer);
       pending = {};
     });
     sync();
     return (key, value) => {
+      clearTimeout(pending[key]?.timer);
       const edit = { value };
       pending[key] = edit;
       update({ [key]: value });
@@ -253,19 +252,17 @@
         update({ unsaved: failed.size > 0 });
       }
       if (key !== "volume" && !key.endsWith("Volume")) return save();
-      clearTimeout(timers.get(key));
-      timers.set(key, setTimeout(save, 200));
+      edit.timer = setTimeout(save, 200);
     };
   }
-  function createPlayer(ctx, notice, focused = () => document.hasFocus()) {
+  function createPlayer(ctx, notice) {
     let audio, last;
     const nextAlert = /* @__PURE__ */ new Map();
     ctx.effect(() => () => audio?.close());
     return async function play(settings, preview = false, key = "tone") {
       const volume = eventVolume(settings, key);
-      const tone = settings[key] ?? defaults[key];
+      const tone = settings[key];
       if (tone === "off" || volume === 0) return;
-      if (!preview && silenceReason(settings, key, void 0, focused)) return;
       try {
         audio ??= new AudioContext();
         if (preview && audio.state === "suspended") await audio.resume();
@@ -343,7 +340,8 @@
     let serial = 0;
     function delay(id2) {
       const s = snapshot();
-      return { seconds: s.approvalDelay, reason: silenceReason(s, "approvalTone", id2) };
+      const seconds = s.approvalDelay;
+      return { seconds, reason: seconds ? silenceReason(s, "approvalTone", id2) : "" };
     }
     function ring(key, entries) {
       const s = snapshot();
@@ -357,7 +355,7 @@
         reason: reason || silenceReason(s, key, id2, focused)
       }));
       update({ recent: rows.concat(s.recent).slice(0, historyLimit) });
-      if (rows.some((row) => !row.reason)) play(s, false, key);
+      if (rows.some((row) => !row.reason)) return play(s, false, key);
     }
     return { delay, ring };
   }

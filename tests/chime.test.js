@@ -9,10 +9,9 @@ import test from 'node:test'
 import { apply, Config, name } from '../src/host.js'
 import { openPreferences, panelLayout } from '../src/panel.js'
 import { createAlerts, historyLimit, openSession } from '../src/history.js'
-import { eventVolume, quietStatus, toggleSession } from '../src/settings.js'
 import { bindSettings, createPlayer, watch, watchApprovals } from '../src/reminder.js'
-import { alerts, defaults, isMuted, isQuiet, maxClipLength, restoreDefaults, sampleRate,
-  scopes, thresholds, toggleSound, toneIds, watchDeadline } from '../src/settings.js'
+import { alerts, defaults, eventVolume, isMuted, isQuiet, maxClipLength, quietStatus, restoreDefaults,
+  sampleRate, scopes, thresholds, toggleSession, toggleSound, toneIds, watchDeadline } from '../src/settings.js'
 import { encodeClip, importClip, playClip } from '../src/clip.js'
 
 let projection
@@ -154,13 +153,18 @@ test('host timestamps filter short completions per turn before coalescing, never
   f.dispose()
 })
 
-test('an approval received in quiet time cannot ring later via its delay', t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
-  const f = feed(true, () => null)
+test('an immediate approval uses the current quiet scope and records the reason', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 })
+  const { state, ring, delay, sounds } = history({ quietUntil: 2000 })
+  const f = feed(true, delay, undefined, ring)
   f.send({ a: {} })
   f.send({ a: { pendingInteraction: 'approval' } })
-  t.mock.timers.tick(20000)
-  assert.deepEqual(f.keys, [])
+  assert.equal(state.recent[0].reason, 'quiet')
+  assert.deepEqual(sounds, [])
+  state.quietScope = 'completionOnly'
+  f.send({ a: {} })
+  f.send({ a: { pendingInteraction: 'approval' } })
+  assert.deepEqual(sounds, ['approvalTone'])
   f.dispose()
 })
 
@@ -234,7 +238,7 @@ test('live errors have their own signal and never repeat on list refresh', () =>
 
 test('legacy approval delay ignores baseline, answered, disconnected and child requests', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const f = feed(true, () => 5)
+  const f = feed(true, history({ approvalDelay: 5 }).delay)
   const waiting = { pendingInteraction: 'approval' }
   f.send({ a: waiting })
   f.send({ a: { pendingInteraction: 'question' }, b: {} })
@@ -259,7 +263,8 @@ for (const api of ['pendingInteractions', 'sessionStatus']) {
     t.mock.timers.enable({ apis: ['setTimeout'] })
     const keys = [], cleanup = []
     const approval = key => ({ kind: 'approval', key })
-    let snapshot, listener, delay = 0, reset
+    const { state, delay } = history()
+    let snapshot, listener, reset
     function send(a, b) {
       snapshot = new Map()
       for (const [id, value] of Object.entries({ a, b })) {
@@ -276,14 +281,14 @@ for (const api of ['pendingInteractions', 'sessionStatus']) {
       } },
       sessions: { list: { getSnapshot: () => ({ phase: 'ready', byId: { a: {}, b: { origin: 'subagent' } } }) } },
       get: () => undefined, on(_, fn) { reset = fn }, effect(fn) { cleanup.push(fn()) },
-    }, key => keys.push(key), () => delay)
+    }, key => keys.push(key), delay)
     send(approval('existing'), approval('child'))
     send({ kind: 'plan-review', key: 'one' })
     assert.deepEqual(keys, [])
     send(approval('one'))
     send(approval('one'))
     assert.deepEqual(keys, ['approvalTone'])
-    delay = 15
+    state.approvalDelay = 15
     send(approval('two'))
     t.mock.timers.tick(14000)
     send(approval('three'))
@@ -307,10 +312,21 @@ for (const api of ['pendingInteractions', 'sessionStatus']) {
   })
 }
 
+// Exercise the same split as the client: automatic alerts go through history, previews play directly.
+function playback(ctx, notice, focused) {
+  const play = createPlayer(ctx, notice)
+  let state
+  const { ring } = createAlerts(() => state, fields => Object.assign(state, fields), play, focused)
+  return (settings, preview = false, key = 'tone') => {
+    state = { ...defaults, recent: [], ...settings }
+    return preview ? play(state, true, key) : ring(key, [{ id: 'main' }])
+  }
+}
+
 test('muting and zero volume need no audio device, even with a zero-volume preview', async () => {
   let dispose
   const notices = []
-  const play = createPlayer({ effect(fn) { dispose = fn() } }, message => notices.push(message))
+  const play = playback({ effect(fn) { dispose = fn() } }, message => notices.push(message))
   await play({ enabled: false, volume: 100 })
   await play({ enabled: true, volume: 0 })
   await play({ enabled: true, volume: 0 }, true)
@@ -340,7 +356,7 @@ function player(t, focused) {
   const original = globalThis.AudioContext
   globalThis.AudioContext = function () { return audio }
   t.after(() => { if (original) globalThis.AudioContext = original; else delete globalThis.AudioContext })
-  const play = createPlayer({ effect(fn) { t.after(fn()) } }, message => assert.equal(message, ''), focused)
+  const play = playback({ effect(fn) { t.after(fn()) } }, message => assert.equal(message, ''), focused)
   return { play, audio, starts, fades, peaks, tails, pitches }
 }
 
@@ -400,6 +416,18 @@ test('quiet timer resumes after reload, follows extensions and stops on cancella
   assert.equal(listener, undefined)
   t.mock.timers.tick(2000)
   assert.equal(refreshes, 1)
+})
+
+test('a single automatic alert checks focus once and previews never check it', async t => {
+  let checks = 0
+  const { play, pitches } = player(t, () => { checks++; return false })
+  const settings = { backgroundOnly: true }
+  await play(settings)
+  assert.equal(checks, 1)
+  assert.deepEqual(pitches.splice(0), [880, 2113])
+  await play(settings, true)
+  assert.equal(checks, 1)
+  assert.deepEqual(pitches, [880, 2113])
 })
 
 test('background mode respects window focus, manual previews and individual mute', async t => {
